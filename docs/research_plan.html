@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Qwen3.8-27B 多軸後訓練研究藍圖：從 KV Cache 數學瓶頸、Gated Loop-LoRA、兩層 KV 壓縮到 OpenFrontier-10K 與 Google Colab A100 實戰。">
-<title>KC2 Lab｜Qwen3.8-27B 多軸後訓練藍圖｜Loop-LoRA × 兩層 KV 壓縮 × Colab 實戰</title>
+<title>Qwen3.8-27B 多軸後訓練藍圖｜Loop-LoRA × 兩層 KV 壓縮 × Colab 實戰</title>
 <style>
 :root{
   --paper:#f2f7f4;
@@ -640,7 +640,7 @@ footer{
   <div class="wrap topbar-inner">
     <a class="brand" href="#top">
       <span class="brand-mark">Q3.8</span>
-      <span>KC2 Lab｜Qwen3.8-27B 多軸後訓練藍圖</span>
+      <span>Qwen3.8-27B 多軸後訓練藍圖</span>
     </a>
     <nav aria-label="章節導覽">
       <a href="#sec1">01 想法鏈與痛點</a>
@@ -648,8 +648,9 @@ footer{
       <a href="#sec3">03 Python 範例</a>
       <a href="#sec4">04 Colab 實戰</a>
       <a href="#sec5">05 終極 WOW 判準</a>
-      <a href="result_01.html" style="padding:4px 10px;border-radius:7px;background:var(--jade-soft);border:1px solid var(--jade-border);color:var(--jade-deep);font-weight:700">實驗報告 01</a>
-      <a href="review_result_01.html" style="padding:4px 10px;border-radius:7px;background:var(--amber-soft);border:1px solid var(--amber-border);color:var(--amber);font-weight:700">覆盤 01 →</a>
+      <a href="result_01.html" style="padding:4px 10px;border-radius:7px;background:var(--jade-soft);border:1px solid var(--jade-border);color:var(--jade-deep);font-weight:700">報告 01</a>
+      <a href="review_result_01.html" style="padding:4px 10px;border-radius:7px;background:var(--amber-soft);border:1px solid var(--amber-border);color:var(--amber);font-weight:700">覆盤 01</a>
+      <a href="result_02.html" style="padding:4px 10px;border-radius:7px;background:var(--ink);border:1px solid var(--ink);color:#fff;font-weight:700">報告 02 →</a>
     </nav>
   </div>
 </header>
@@ -658,7 +659,7 @@ footer{
 
   <!-- HERO -->
   <section class="hero">
-    <div class="eyebrow">KC2 Lab · Ink Celadon Research Blueprint</div>
+    <div class="eyebrow">KC2 Lab · Ink Celadon Blueprint</div>
     <h1><em>Loop-LoRA × 兩層 KV 壓縮</em><br>以 4-bit Qwen3.8-27B 驗證長推理後訓練</h1>
     <p class="hero-lead">
       本文件記錄以 <code>unsloth/Qwen3.8-27B-unsloth-bnb-4bit</code> 與 <code>aimar00/OpenFrontier-10K</code> 為起點的四軸研究藍圖：在單卡 Colab A100 與地端 M3 Ultra 96GB 的極簡算力條件下，探索如何以<strong>遞迴思考深度（Gated Loop-LoRA）</strong>結合<strong>時空變換兩層 KV 壓縮</strong>，壓低顯存足跡同時守住長上下文細粒度記憶。
@@ -678,7 +679,7 @@ footer{
       </div>
       <div class="meta-card">
         <div class="meta-label">Harness Integration</div>
-        <div class="meta-val">minimalist 4-tool agent harness (4-tool + trace.py)</div>
+        <div class="meta-val">kc2-lab (4-tool + trace.py)</div>
       </div>
     </div>
   </section>
@@ -1049,8 +1050,8 @@ footer{
     </div>
 
     <div class="callout">
-      <strong>與 <code>minimalist 4-tool agent harness</code> Harness 的數學同構：</strong>
-      神經網路層的 <strong>Tier-1 變換編碼壓縮 KV（低頻脈絡）＋ Tier-2 Top-k 稀疏精確殘差（高頻針點）</strong>，與 <code>minimalist 4-tool agent harness</code> 在應用層的 <strong><code>compaction.py</code>（主題摘要壓縮）＋ <code>bigcontext.py</code>（原文落盤指標回查）</strong> 解決的是完全同一個率失真問題——只是把外掛策略下沉進模型內部。
+      <strong>與 <code>kc2-lab</code> Harness 的數學同構：</strong>
+      神經網路層的 <strong>Tier-1 變換編碼壓縮 KV（低頻脈絡）＋ Tier-2 Top-k 稀疏精確殘差（高頻針點）</strong>，與 <code>kc2-lab</code> 在應用層的 <strong><code>compaction.py</code>（主題摘要壓縮）＋ <code>bigcontext.py</code>（原文落盤指標回查）</strong> 解決的是完全同一個率失真問題——只是把外掛策略下沉進模型內部。
     </div>
   </section>
 
@@ -1167,14 +1168,14 @@ footer{
             <tr>
               <td><strong>1. 持久化與止血</strong></td>
               <td><code>COLAB_GPU</code>、<code>MOUNT_DRIVE</code>、<code>DRIVE_WORK_DIR</code>、<code>AUTO_STOP</code></td>
-              <td><code>A100</code> / <code>1</code> / <code>.../kc2_lab</code> / <code>1</code></td>
+              <td><code>A100</code> / <code>1</code> / <code>.../qwen38_lab</code> / <code>1</code></td>
               <td>維持 <code>MOUNT_DRIVE="1"</code> 保護 checkpoint；想連續跑 <code>smoke</code> → <code>train</code> 留快取時在指令列加 <code>--no-auto-stop</code>。</td>
             </tr>
             <tr>
               <td><strong>2. 本機資料（0 CU）</strong></td>
-              <td><code>STAGE</code>、<code>PREP_MAX_SAMPLES</code>、<code>PREP_MAX_CHARS</code>、<code>EXTRA_TRACES_GLOB</code>、<code>LOCAL_CURATED_DATA</code></td>
+              <td><code>STAGE</code>、<code>PREP_MAX_SAMPLES</code>、<code>PREP_MAX_CHARS</code>、<code>AGENT_TRACES_GLOB</code>、<code>LOCAL_CURATED_DATA</code></td>
               <td><code>sft</code> / <code>1000</code> / <code>14000</code> / 空 / <code>openfrontier_sft_1000.jsonl.gz</code></td>
-              <td><strong>唯一自動上傳項目</strong>：本機跑完 <code>prepare</code> 產出的 1.62 MB <code>.jsonl.gz</code> 會在訓練前自動上傳；要混自家軌跡可填 <code>traces/*.jsonl</code>。</td>
+              <td><strong>唯一自動上傳項目</strong>：本機跑完 <code>prepare</code> 產出的 1.62 MB <code>.jsonl.gz</code> 會在訓練前自動上傳；要混自家軌跡可填 <code>.kc2-lab/traces/*.jsonl</code>。</td>
             </tr>
             <tr>
               <td><strong>3. QLoRA 超參數</strong></td>
@@ -1265,7 +1266,7 @@ footer{
             <td><span class="badge b-jade">Run 0 · 基線</span></td>
             <td><code>Qwen3.8-27B</code> (bnb-4bit)</td>
             <td>標準 Response-Only SFT（+ 選配 DPO）</td>
-            <td>建立 OpenFrontier loss 與 <code>minimalist 4-tool agent harness</code> 基準分（<strong>單卡 A100 可行</strong>）</td>
+            <td>建立 OpenFrontier loss 與 <code>kc2-lab</code> 基準分（<strong>單卡 A100 可行</strong>）</td>
           </tr>
           <tr>
             <td><span class="badge b-teal">Run 1 · 軸 4</span></td>
@@ -1304,7 +1305,7 @@ footer{
     <div class="math-box">
       <div class="math-title">Headline WOW Thesis · 實驗最終想證明的一句話</div>
       <div style="font-size:17.5px;font-weight:700;line-height:1.6;color:var(--ink)">
-        在不增加基礎權重、且把 KV Cache 顯存壓低 <span style="color:var(--jade-deep)">4×–8×</span> 的前提下，僅掛載數百 MB 的 <code>Gated Loop-LoRA</code>，就能讓地端單機可跑的 <code>Qwen3.8-27B</code> 在長上下文細粒度檢索與 <code>minimalist 4-tool agent harness</code> 多步工具任務上，追平甚至超越未壓縮單次前向的同級基準。
+        在不增加基礎權重、且把 KV Cache 顯存壓低 <span style="color:var(--jade-deep)">4×–8×</span> 的前提下，僅掛載數百 MB 的 <code>Gated Loop-LoRA</code>，就能讓地端單機可跑的 <code>Qwen3.8-27B</code> 在長上下文細粒度檢索與 <code>kc2-lab</code> 多步工具任務上，追平甚至超越未壓縮單次前向的同級基準。
       </div>
     </div>
 
@@ -1317,11 +1318,11 @@ footer{
       <div class="subcard" style="border-top:3px solid var(--teal)">
         <span class="badge b-teal">WOW 2 · 破除壓縮死律</span>
         <h4>省 4×–8× KV 且針點召回 ≥95%</h4>
-        <p>長上下文對帳（跨文件對帳基準 / 32K–64K 針點檢索）中，純 Tier-1 壓縮必掉分，但 <strong>Loop 1 粗掃＋Loop 2 稀疏原值回查</strong> 同時保住 4×–8× 顯存節省與 ≥95% 細粒度精準度。</p>
+        <p>長上下文對帳（32K–64K 針點檢索）中，純 Tier-1 壓縮必掉分，但 <strong>Loop 1 粗掃＋Loop 2 稀疏原值回查</strong> 同時保住 4×–8× 顯存節省與 ≥95% 細粒度精準度。</p>
       </div>
       <div class="subcard" style="border-top:3px solid var(--amber)">
         <span class="badge b-amber">WOW 3 · 地端閉環爽感</span>
-        <h4>M3 Ultra 96GB × minimalist 4-tool agent harness 實戰</h4>
+        <h4>M3 Ultra 96GB × kc2-lab 實戰</h4>
         <p>完全離線、零 API 費跑在你的 M3 Ultra 96GB 上，JSON 工具呼叫合法率、跨文件數字零錯率與長對話抗鬼打牆全面勝過原版地端 <code>Qwen3.8</code>——直接成為新加坡 Lab 的招牌技術 Demo。</p>
       </div>
     </div>
@@ -1378,7 +1379,7 @@ footer{
 
     <div class="callout warn">
       <strong>Data-Driven 止損與轉向規則（Pivot Guardrails）：</strong>
-      ① 若 <code>Run 1</code> 調完中段層與學習率後，門控 α<sub>r</sub> 仍趨近 0 或 R=2 未贏 R=1，果斷停止在凍結 27B 上硬撐深度迴圈，立刻把算力轉投入 <strong>Recipe B（DPO）＋ Recipe D（<code>minimalist 4-tool agent harness</code> 軌跡專精）＋ Run 2（兩層 KV）</strong>；
+      ① 若 <code>Run 1</code> 調完中段層與學習率後，門控 α<sub>r</sub> 仍趨近 0 或 R=2 未贏 R=1，果斷停止在凍結 27B 上硬撐深度迴圈，立刻把算力轉投入 <strong>Recipe B（DPO）＋ Recipe D（<code>kc2-lab</code> 軌跡專精）＋ Run 2（兩層 KV）</strong>；
       ② 若 <code>Run 2</code> 單靠推論／輕量校準就跑出左上角 Pareto 突破，直接先發開源模組與技術報告建立聲量，再決定是否花多卡 H100 跑 Run 3（27B Ternary QAT）。
     </div>
     <div class="callout" style="margin-top:16px">
@@ -1388,7 +1389,7 @@ footer{
   </section>
 
   <footer>
-    <span>docs/research_plan.html · Standalone Single-File Document (Offline Ready)</span>
+    <span>scripts/research_plan.html · Standalone Single-File Document (Offline Ready)</span>
     <span>Target: unsloth/Qwen3.8-27B-unsloth-bnb-4bit × aimar00/OpenFrontier-10K</span>
   </footer>
 
@@ -1416,7 +1417,7 @@ footer{
     {
       title: "最終收斂：Gated Loop-LoRA × Two-Tier KV",
       body: "以零初始化殘差門控在中段推理層引入 Loop-LoRA：Loop 1 便宜掃描經變換編碼與量化的 Tier-1 全局 KV 並標出 Top-k 關鍵歷史區塊；Loop 2 結合 U-Net Skip Anchor，只對 Top-k 區塊取回高精度 Tier-2 稀疏殘差，同時達成低顯存與細粒度保真。",
-      takeaway: "與 minimalist 4-tool agent harness 的 compaction.py + bigcontext.py 同構，可直接閉環評測。"
+      takeaway: "與 kc2-lab 的 compaction.py + bigcontext.py 同構，可直接閉環評測。"
     }
   ];
   let curStep = 0;
@@ -1462,8 +1463,8 @@ footer{
     },
     D: {
       badge: "新加坡 Lab 專屬護城河",
-      title: "配方 D：OpenFrontier-10K × minimalist 4-tool agent harness Traces 混合課程",
-      desc: "以 75–85% OpenFrontier-10K 維持通用推理能力，混入 15–25% 從 traces/*.jsonl 篩出、經 validator 驗證通過的 4-tool（read/write/edit/bash）與 compaction 黃金軌跡，打造專精自家 Harness 的地端特化模型。"
+      title: "配方 D：OpenFrontier-10K × kc2-lab Traces 混合課程",
+      desc: "以 75–85% OpenFrontier-10K 維持通用推理能力，混入 15–25% 從 .kc2-lab/traces/*.jsonl 篩出、經 validator 驗證通過的 4-tool（read/write/edit/bash）與 compaction 黃金軌跡，打造專精自家 Harness 的地端特化模型。"
     }
   };
   const recipeTabs = Array.from(document.querySelectorAll("[data-recipe]"));
