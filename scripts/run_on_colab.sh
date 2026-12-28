@@ -157,7 +157,7 @@ run_remote_install() {
   colab exec -s "${COLAB_SESSION}" --timeout 0 <<'PY'
 import os, subprocess, sys
 
-os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
 cmds = [
     [sys.executable, "-m", "pip", "install", "-q", "--upgrade", "pip"],
     [
@@ -171,7 +171,12 @@ cmds = [
 ]
 for cmd in cmds:
     print("+", " ".join(cmd), flush=True)
-    subprocess.run(cmd, check=True)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+    if proc.wait() != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd)
 
 import torch
 print(
@@ -215,14 +220,20 @@ run_remote_training() {
 import os, subprocess, sys
 
 env = os.environ.copy()
-env["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+env["HF_XET_HIGH_PERFORMANCE"] = "1"
 hf_token = ${hf_token_json}
 if hf_token:
     env["HF_TOKEN"] = hf_token
 
 cmd = [sys.executable, "${REMOTE_SCRIPT}", *${args_json}]
 print("+", " ".join(cmd), flush=True)
-subprocess.run(cmd, env=env, check=True)
+proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+assert proc.stdout is not None
+for line in proc.stdout:
+    print(line, end="", flush=True)
+rc = proc.wait()
+if rc != 0:
+    raise subprocess.CalledProcessError(rc, cmd)
 PY
 }
 

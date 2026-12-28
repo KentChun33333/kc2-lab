@@ -316,9 +316,12 @@ def print_gpu_info() -> bool:
     if not torch.cuda.is_available():
         raise RuntimeError("No CUDA GPU detected. Provision a Colab GPU runtime (e.g. A100 or L4).")
     device_name = torch.cuda.get_device_name(0)
-    vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-    bf16_ok = torch.cuda.is_bf16_supported()
-    print(f"[gpu] device={device_name} vram={vram_gb:.1f}GB bf16={bf16_ok}", flush=True)
+    props = torch.cuda.get_device_properties(0)
+    vram_gb = props.total_memory / (1024**3)
+    major, minor = torch.cuda.get_device_capability(0)
+    # Require Ampere+ (SM >= 8.0) for native GPU bf16; PyTorch 2.14+ may report True via emulation on T4 (SM 7.5)
+    bf16_ok = (major >= 8) and torch.cuda.is_bf16_supported()
+    print(f"[gpu] device={device_name} sm={major}.{minor} vram={vram_gb:.1f}GB bf16={bf16_ok}", flush=True)
     return bf16_ok
 
 
@@ -344,7 +347,7 @@ def resolve_resume_checkpoint(output_dir: str, setting: str) -> str | None:
 
 
 def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any, Any]:
-    os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
+    os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
     from unsloth import FastModel
 
     load_target = args.adapter_path if args.adapter_path else args.model_id
