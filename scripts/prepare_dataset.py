@@ -33,7 +33,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--dataset-id",
         default=DEFAULT_DATASET_ID,
-        help=f"Hugging Face dataset ID (default: {DEFAULT_DATASET_ID}).",
+        help=(
+            f"Hugging Face dataset ID, or comma-separated specs with optional per-source cap "
+            f"(e.g. 'aimar00/OpenFrontier-10K:800,WaltonFuture/Riemann-8K-SFT:200'). "
+            f"Default: {DEFAULT_DATASET_ID}."
+        ),
     )
     parser.add_argument(
         "--output",
@@ -249,10 +253,15 @@ def curate_records(
 
     items = [x[0] for x in kept]
     lengths = sorted(x[1] for x in kept)
+    source_counts: dict[str, int] = {}
+    for it in items:
+        src = str(it.get("source", "unknown"))
+        source_counts[src] = source_counts.get(src, 0) + 1
     stats = {
         "stage": stage,
         "raw_rows": len(raw_rows),
         "kept_rows": len(items),
+        "sources": source_counts,
         "dropped": dropped,
         "char_len": {
             "min": lengths[0] if lengths else 0,
@@ -280,6 +289,38 @@ def write_jsonl(items: list[dict[str, Any]], output_path: Path) -> Path:
     return output_path
 
 
+def parse_dataset_specs(spec_str: str) -> list[tuple[str, int]]:
+    """Parse 'repoA:800,repoB:200' into [(repo_id, quota_or_0), ...]."""
+    specs: list[tuple[str, int]] = []
+    for token in spec_str.split(","):
+        tok = token.strip()
+        if not tok:
+            continue
+        if ":" in tok:
+            repo_id, quota_s = tok.rsplit(":", 1)
+            specs.append((repo_id.strip(), int(quota_s.strip())))
+        else:
+            specs.append((tok, 0))
+    return specs
+
+
+def load_single_dataset(repo_id: str, stage: str) -> list[dict[str, Any]]:
+    from datasets import load_dataset
+
+    if stage == "sft":
+        ds = load_dataset(repo_id, split="train")
+    elif stage == "dpo":
+        ds = load_dataset(repo_id, "preferences_clean", split="train")
+    else:
+        ds = load_dataset(repo_id, "rollouts", split="train")
+    rows: list[dict[str, Any]] = []
+    for row in ds:
+        rec = dict(row)
+        rec.setdefault("source", repo_id)
+        rows.append(rec)
+    return rows
+
+
 def load_raw_rows(args: argparse.Namespace) -> list[dict[str, Any]]:
     if args.dry_run_input:
         p = Path(args.dry_run_input)
@@ -287,15 +328,29 @@ def load_raw_rows(args: argparse.Namespace) -> list[dict[str, Any]]:
         with opener(p, "rt", encoding="utf-8") as fh:
             return [json.loads(line) for line in fh if line.strip()]
 
-    from datasets import load_dataset
+    specs = parse_dataset_specs(args.dataset_id)
+    if len(specs) == 1 and specs[0][1] == 0:
+        return load_single_dataset(specs[0][0], args.stage)
 
-    if args.stage == "sft":
-        ds = load_dataset(args.dataset_id, split="train")
-    elif args.stage == "dpo":
-        ds = load_dataset(args.dataset_id, "preferences_clean", split="train")
-    else:
-        ds = load_dataset(args.dataset_id, "rollouts", split="train")
-    return [dict(row) for row in ds]
+    # Multi-source (or explicit quota) curation: filter & sample each source independently before merging
+    combined: list[dict[str, Any]] = []
+    for idx, (repo_id, quota) in enumerate(specs):
+        src_raw = load_single_dataset(repo_id, args.stage)
+        src_items, src_stats = curate_records(
+            raw_rows=src_raw,
+            stage=args.stage,
+            min_chars=args.min_chars,
+            max_chars=args.max_chars,
+            max_samples=quota,
+            seed=args.seed + idx,
+        )
+        print(
+            f"[prep] source={repo_id} raw={src_stats['raw_rows']} "
+            f"kept={src_stats['kept_rows']} (quota={quota or 'all'}) dropped={src_stats['dropped']}",
+            flush=True,
+        )
+        combined.extend(src_items)
+    return combined
 
 
 def main(argv: list[str] | None = None) -> int:

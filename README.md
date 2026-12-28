@@ -7,7 +7,7 @@
 
 Standard long-context reasoning models hit a coupled **KV cache bandwidth wall** and **autoregressive error-compounding wall** under aggressive compression. By the Data Processing Inequality, any lossy sub-linear compression ($o(N)$ space) preserves low-frequency semantic gist while inevitably losing high-frequency fine-grained details (exact IDs, verbatim numbers, rare code symbols).
 
-**KC2 Lab** investigates a **four-axis optimization roadmap** anchored on open-weight models (`Qwen3.8-27B` and smaller `Qwen3` prototypes) and `aimar00/OpenFrontier-10K`:
+**KC2 Lab** investigates a **four-axis optimization roadmap** anchored on open-weight models (`Qwen3.8-27B` and smaller `Qwen3` prototypes) with `aimar00/OpenFrontier-10K` (general reasoning/DPO/rollouts) and `WaltonFuture/Riemann-8K-SFT` (8,058 Lean 4 verified formal proofs; `p50=52k` chars, ideal for long-context Two-Tier KV & MI300X 192GB):
 
 1. **Bit-Width Axis**: 4-bit NF4 QLoRA, Hadamard/rotated-basis quantization, and quantization-aware distillation.
 2. **Sequence-Length Axis**: Dynamic chunking / multi-scale time-space segmentation.

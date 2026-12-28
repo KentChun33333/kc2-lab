@@ -667,8 +667,8 @@ footer{
         <div class="meta-val">unsloth/Qwen3.8-27B-unsloth-bnb-4bit</div>
       </div>
       <div class="meta-card">
-        <div class="meta-label">Dataset (SFT / DPO / Rollouts)</div>
-        <div class="meta-val">aimar00/OpenFrontier-10K</div>
+        <div class="meta-label">Datasets (General + Lean 4 Formal)</div>
+        <div class="meta-val">OpenFrontier-10K + WaltonFuture/Riemann-8K-SFT</div>
       </div>
       <div class="meta-card">
         <div class="meta-label">Compute Split</div>
@@ -818,6 +818,12 @@ footer{
                 <td>2,084（722 組）</td>
                 <td><code>group_id</code>、<code>reward</code>（1.0 / 0.0 / -0.5）、<code>advantage</code></td>
                 <td><strong>離線 Advantage-Weighted / GRPO</strong>：免架即時驗證器即可做 RL 更新</td>
+              </tr>
+              <tr>
+                <td><code>WaltonFuture/Riemann-8K-SFT</code></td>
+                <td>8,058（Lean 4 嚴格驗證）</td>
+                <td><code>id</code>、<code>messages</code>（<code>p50=52,026</code> 字元；<code>609</code> 筆 ≤14K、<code>4,827</code> 筆 ≤64K）</td>
+                <td><strong>深度形式化數學推理＋長上下文細粒度考驗</strong>：可 8:2 混入 4K SFT，更是 MI300X 192GB 與 <code>Two-Tier KV</code> 的絕佳考場</td>
               </tr>
             </tbody>
           </table>

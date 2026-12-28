@@ -102,9 +102,10 @@ It depends on **which Q4 format** is meant:
 
 | Split / Config | Size | Key Columns | Best Used For |
 | :--- | :--- | :--- | :--- |
-| `train` (default) | ~10,051 rows | `messages` (with `<think>...</think>` reasoning traces) | SFT QLoRA (reasoning & instruction following) |
-| `preferences_clean` | 642 pairs | `chosen`, `rejected`, `rejected_reason` (sandbox infra errors filtered out) | DPO / SimPO / ORPO preference alignment |
-| `rollouts` | 2,084 rows (722 prompt groups) | `group_id`, `prompt`, `completion`, `passed`, `reward` (`1.0 / 0.0 / -0.5`), `advantage` | Offline GRPO / Advantage-Weighted RLVR |
+| `OpenFrontier-10K` (`train`) | ~10,051 rows | `messages` (with `<think>...</think>` reasoning traces) | General SFT QLoRA (reasoning & instruction following) |
+| `OpenFrontier-10K` (`preferences_clean`) | 642 pairs | `chosen`, `rejected`, `rejected_reason` (sandbox infra errors filtered out) | DPO / SimPO / ORPO preference alignment |
+| `OpenFrontier-10K` (`rollouts`) | 2,084 rows (722 prompt groups) | `group_id`, `prompt`, `completion`, `passed`, `reward` (`1.0 / 0.0 / -0.5`), `advantage` | Offline GRPO / Advantage-Weighted RLVR |
+| **`WaltonFuture/Riemann-8K-SFT`** (`train`) | 8,058 rows (Lean 4 verified) | `id`, `messages` (formal proof tasks, `p50=52,026` chars; `609` rows `<=14K`, `2,217` `<=32K`, `4,827` `<=64K`) | Deep formal reasoning & long-context fine-grained lemma recall (`Loop-LoRA` + `Two-Tier KV` + MI300X 192GB) |
 
 ### Recipe A: Response-Only SFT QLoRA (Start Here — Implemented in `train_qwen38_openfrontier.py`)
 - **Data**: `train` split (`--stage sft`).
