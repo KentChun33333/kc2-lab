@@ -30,6 +30,7 @@ kc2-lab/
 ├── configs/
 │   └── qwen38_openfrontier.env     # Single control panel for curation, QLoRA, Drive persistence
 ├── docs/
+│   ├── EXPERIMENTS.md              # Verified Run 0 vs Run 1 metrics & beta/B gate dynamics
 │   ├── RESEARCH_PLAN.md            # Full experimental plan, recipes, WOW criteria & pivot rules
 │   └── research_plan.html          # Interactive Traditional Chinese visual guide (offline-ready)
 ├── scripts/
