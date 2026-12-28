@@ -33,7 +33,8 @@ kc2-lab/
 │   ├── EXPERIMENTS.md              # Verified Run 0 vs Run 1 metrics & beta/B gate dynamics
 │   ├── RESEARCH_PLAN.md            # Full experimental plan, recipes, WOW criteria & pivot rules
 │   ├── research_plan.html          # Interactive Traditional Chinese visual guide (offline-ready)
-│   └── result_01.html              # Experiment Report 01 (Run 0 vs Run 1 + alpha/beta trajectory)          # Interactive Traditional Chinese visual guide (offline-ready)
+│   ├── result_01.html              # Experiment Report 01 (Run 0 vs Run 1 + alpha/beta trajectory)
+│   └── review_result_01.html       # Peer-review & 4-bias audit + Experiment 02 unbiased protocol          # Interactive Traditional Chinese visual guide (offline-ready)
 ├── scripts/
 │   ├── prepare_dataset.py          # Local 0-GPU dataset curation, length filtering & .jsonl.gz packing
 │   ├── train_qwen38_openfrontier.py# Unsloth FastModel + TRL SFT/DPO trainer (CUDA & ROCm ready)
