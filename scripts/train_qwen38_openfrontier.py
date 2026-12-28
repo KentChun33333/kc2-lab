@@ -132,6 +132,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="LoRA alpha.",
     )
     parser.add_argument(
+        "--num-loops",
+        type=int,
+        default=1,
+        help="Recurrent depth for middle block (1 = standard baseline, >=2 = Gated Loop-LoRA).",
+    )
+    parser.add_argument(
+        "--loop-layers",
+        type=int,
+        default=4,
+        help="Number of contiguous middle decoder layers included in the looped block.",
+    )
+    parser.add_argument(
+        "--loop-rank",
+        type=int,
+        default=16,
+        help="Rank of the loop-specific low-rank projection ΔW^(r).",
+    )
+    parser.add_argument(
+        "--eval-samples",
+        type=int,
+        default=0,
+        help="Number of held-out tail rows reserved for post-training evaluation (0 = skip eval).",
+    )
+    parser.add_argument(
         "--save-steps",
         type=int,
         default=100,
@@ -240,6 +264,175 @@ def format_dpo_field(text_tokenizer: Any, value: Any) -> str:
     return normalize_message_content(value)
 
 
+def find_decoder_layers(model: Any) -> Any:
+    """Locate the main decoder nn.ModuleList across PEFT / Unsloth / Qwen3 / Qwen3.8 wrappers."""
+    import torch.nn as nn
+
+    candidate_paths = [
+        ("base_model", "model", "model", "layers"),
+        ("base_model", "model", "model", "language_model", "layers"),
+        ("model", "layers"),
+        ("model", "language_model", "layers"),
+        ("layers",),
+    ]
+    for path in candidate_paths:
+        cur = model
+        ok = True
+        for attr in path:
+            cur = getattr(cur, attr, None)
+            if cur is None:
+                ok = False
+                break
+        if ok and isinstance(cur, nn.ModuleList) and len(cur) >= 2:
+            return cur
+
+    best: Any = None
+    for _, module in model.named_modules():
+        if isinstance(module, nn.ModuleList) and len(module) >= 2:
+            if best is None or len(module) > len(best):
+                best = module
+    if best is None:
+        raise RuntimeError("Could not locate decoder layers nn.ModuleList in model.")
+    return best
+
+
+def infer_hidden_size(model: Any) -> int:
+    cfg = getattr(model, "config", None)
+    for attr in ("hidden_size", "n_embd", "d_model"):
+        val = getattr(cfg, attr, None)
+        if isinstance(val, int) and val > 0:
+            return val
+    text_cfg = getattr(cfg, "text_config", None)
+    if text_cfg is not None:
+        val = getattr(text_cfg, "hidden_size", None)
+        if isinstance(val, int) and val > 0:
+            return val
+    raise RuntimeError("Could not infer hidden_size from model.config.")
+
+
+def attach_gated_loop_lora(
+    model: Any,
+    num_loops: int,
+    loop_layers: int,
+    loop_rank: int,
+) -> Any:
+    """Wrap a centered middle block of decoder layers in a Zero-Init Gated Loop-LoRA."""
+    if num_loops <= 1:
+        return None
+
+    import math
+    import torch
+    import torch.nn as nn
+
+    layers = find_decoder_layers(model)
+    total_layers = len(layers)
+    width = max(1, min(loop_layers, total_layers))
+    l_start = (total_layers - width) // 2
+    l_end = l_start + width
+    hidden_size = infer_hidden_size(model)
+
+    first_param = next(layers[l_start].parameters())
+    device = first_param.device
+    state: dict[str, Any] = {"in_loop": False, "h_in": None}
+
+    def _capture_entry_hook(_module: Any, inputs: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        if not state["in_loop"]:
+            h0 = inputs[0] if inputs else kwargs.get("hidden_states")
+            if h0 is not None:
+                state["h_in"] = h0
+
+    layers[l_start].register_forward_pre_hook(_capture_entry_hook, with_kwargs=True)
+
+    class GatedLoopTailWrapper(nn.Module):
+        def __init__(self, orig_layer: nn.Module, block_refs: list[nn.Module]) -> None:
+            super().__init__()
+            self.orig_layer = orig_layer
+            # Store non-owning list outside nn.Module tracking to avoid duplicate parameter registration
+            object.__setattr__(self, "_block_refs", block_refs)
+            object.__setattr__(self, "_state", state)
+            self.num_loops = num_loops
+            self.l_start = l_start
+            self.l_end = l_end
+            self.scale = 1.0 / math.sqrt(max(1, loop_rank))
+            self.alpha = nn.Parameter(torch.zeros(num_loops - 1, dtype=torch.float32, device=device))
+            self.beta = nn.Parameter(torch.zeros(num_loops - 1, dtype=torch.float32, device=device))
+            self.loop_down = nn.ModuleList(
+                [nn.Linear(hidden_size, loop_rank, bias=False, device=device, dtype=torch.float32) for _ in range(num_loops - 1)]
+            )
+            self.loop_up = nn.ModuleList(
+                [nn.Linear(loop_rank, hidden_size, bias=False, device=device, dtype=torch.float32) for _ in range(num_loops - 1)]
+            )
+            for down, up in zip(self.loop_down, self.loop_up):
+                nn.init.kaiming_uniform_(down.weight, a=math.sqrt(5))
+                nn.init.zeros_(up.weight)
+
+        def __getattr__(self, name: str) -> Any:
+            try:
+                return super().__getattr__(name)
+            except AttributeError:
+                return getattr(self.orig_layer, name)
+
+        def forward(self, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
+            out = self.orig_layer(hidden_states, *args, **kwargs)
+            if self._state["in_loop"]:
+                return out
+
+            h_in = self._state.get("h_in")
+            if h_in is None:
+                return out
+
+            is_tuple = isinstance(out, tuple)
+            h = out[0] if is_tuple else out
+
+            kwargs_loop = dict(kwargs)
+            if kwargs_loop.get("past_key_values") is not None:
+                kwargs_loop["past_key_values"] = None
+            if "use_cache" in kwargs_loop:
+                kwargs_loop["use_cache"] = False
+
+            self._state["in_loop"] = True
+            try:
+                for r in range(self.num_loops - 1):
+                    beta_r = torch.tanh(self.beta[r]).to(dtype=h.dtype)
+                    alpha_r = torch.tanh(self.alpha[r]).to(dtype=h.dtype)
+                    loop_in = h + beta_r * h_in
+                    tmp = loop_in
+                    for blk_layer in self._block_refs:
+                        blk_out = blk_layer(tmp, *args, **kwargs_loop)
+                        tmp = blk_out[0] if isinstance(blk_out, tuple) else blk_out
+                    delta = self.loop_up[r](self.loop_down[r](loop_in.float())) * self.scale
+                    tmp = tmp + delta.to(dtype=h.dtype)
+                    h = h + alpha_r * (tmp - h)
+            finally:
+                self._state["in_loop"] = False
+                self._state["h_in"] = None
+
+            return (h, *out[1:]) if is_tuple else h
+
+        def gate_summary(self) -> dict[str, Any]:
+            return {
+                "num_loops": self.num_loops,
+                "layer_range": [self.l_start, self.l_end],
+                "loop_rank": loop_rank,
+                "alpha_raw": [round(float(x), 6) for x in self.alpha.detach().cpu().tolist()],
+                "alpha_tanh": [round(float(x), 6) for x in torch.tanh(self.alpha.detach()).cpu().tolist()],
+                "beta_raw": [round(float(x), 6) for x in self.beta.detach().cpu().tolist()],
+                "beta_tanh": [round(float(x), 6) for x in torch.tanh(self.beta.detach()).cpu().tolist()],
+                "loop_up_norm": [round(float(u.weight.detach().norm().item()), 6) for u in self.loop_up],
+            }
+
+    tail_orig = layers[l_end - 1]
+    block_refs = [layers[i] for i in range(l_start, l_end - 1)] + [tail_orig]
+    wrapper = GatedLoopTailWrapper(tail_orig, block_refs)
+    layers[l_end - 1] = wrapper
+    print(
+        f"[loop] attached GatedLoopTailWrapper on layers[{l_start}:{l_end}]/{total_layers} "
+        f"(num_loops={num_loops}, loop_rank={loop_rank}, hidden={hidden_size})",
+        flush=True,
+    )
+    return wrapper
+
+
 def build_sft_trainer_kwargs(
     trainer_cls: Any,
     model: Any,
@@ -247,6 +440,7 @@ def build_sft_trainer_kwargs(
     train_dataset: Any,
     training_args: Any,
     max_seq_length: int,
+    eval_dataset: Any = None,
 ) -> dict[str, Any]:
     """Build version-compatible kwargs for TRL SFTTrainer across TRL 0.12-0.25+."""
     params = inspect.signature(trainer_cls.__init__).parameters
@@ -255,6 +449,8 @@ def build_sft_trainer_kwargs(
         "train_dataset": train_dataset,
         "args": training_args,
     }
+    if eval_dataset is not None and "eval_dataset" in params:
+        kwargs["eval_dataset"] = eval_dataset
     if "processing_class" in params:
         kwargs["processing_class"] = text_tokenizer
     elif "tokenizer" in params:
@@ -346,7 +542,7 @@ def resolve_resume_checkpoint(output_dir: str, setting: str) -> str | None:
     return str(ckpts[-1][1])
 
 
-def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any, Any]:
+def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any, Any, Any]:
     os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
     from unsloth import FastModel
 
@@ -376,7 +572,13 @@ def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any, Any]:
             use_rslora=False,
             loftq_config=None,
         )
-    return model, raw_tokenizer, text_tokenizer
+    loop_wrapper = attach_gated_loop_lora(
+        model,
+        num_loops=args.num_loops,
+        loop_layers=args.loop_layers,
+        loop_rank=args.loop_rank,
+    )
+    return model, raw_tokenizer, text_tokenizer, loop_wrapper
 
 
 def run_sft(
@@ -390,14 +592,29 @@ def run_sft(
 
     if args.train_file:
         print(f"[data] loading pre-curated SFT file: {args.train_file}", flush=True)
-        ds = load_dataset("json", data_files=args.train_file, split="train")
+        full_ds = load_dataset("json", data_files=args.train_file, split="train")
     else:
         print(f"[data] loading SFT split from {args.dataset_id}", flush=True)
-        ds = load_dataset(args.dataset_id, split="train")
+        full_ds = load_dataset(args.dataset_id, split="train")
+
+    eval_ds = None
+    if args.eval_samples > 0 and len(full_ds) > args.eval_samples:
+        eval_start = len(full_ds) - args.eval_samples
+        eval_ds = full_ds.select(range(eval_start, len(full_ds)))
+        train_pool = full_ds.select(range(eval_start))
+    else:
+        train_pool = full_ds
+
     if args.max_samples > 0:
-        limit = min(args.max_samples, len(ds))
-        ds = ds.select(range(limit))
-    print(f"[data] rows={len(ds)} columns={ds.column_names}", flush=True)
+        limit = min(args.max_samples, len(train_pool))
+        ds = train_pool.select(range(limit))
+    else:
+        ds = train_pool
+    print(
+        f"[data] train_rows={len(ds)} eval_rows={len(eval_ds) if eval_ds is not None else 0} "
+        f"columns={ds.column_names}",
+        flush=True,
+    )
 
     if "messages" not in ds.column_names:
         raise ValueError(f"Expected 'messages' column in {args.dataset_id}, got {ds.column_names}")
@@ -408,6 +625,8 @@ def run_sft(
         }
 
     ds = ds.map(_format_batch, batched=True, remove_columns=ds.column_names)
+    if eval_ds is not None:
+        eval_ds = eval_ds.map(_format_batch, batched=True, remove_columns=eval_ds.column_names)
     print(f"[data] sample preview (first 300 chars):\n{ds[0]['text'][:300]}", flush=True)
 
     lr = args.lr if args.lr is not None else 2e-4
@@ -417,6 +636,7 @@ def run_sft(
         model=model,
         text_tokenizer=text_tokenizer,
         train_dataset=ds,
+        eval_dataset=eval_ds,
         training_args=sft_config,
         max_seq_length=args.max_seq_length,
     )
@@ -439,12 +659,25 @@ def run_sft(
     if resume_ckpt:
         print(f"[sft] resuming from checkpoint: {resume_ckpt}", flush=True)
     result = trainer.train(resume_from_checkpoint=resume_ckpt)
-    return {
+    out_metrics: dict[str, Any] = {
         "stage": "sft",
         "rows": len(ds),
+        "eval_rows": len(eval_ds) if eval_ds is not None else 0,
         "global_step": result.global_step,
         "training_loss": float(result.training_loss),
     }
+    if eval_ds is not None:
+        import math
+
+        eval_res = trainer.evaluate()
+        eval_loss = float(eval_res["eval_loss"])
+        out_metrics["eval_loss"] = round(eval_loss, 6)
+        out_metrics["eval_perplexity"] = round(math.exp(min(eval_loss, 20.0)), 4)
+        print(
+            f"[eval] eval_loss={out_metrics['eval_loss']} eval_ppl={out_metrics['eval_perplexity']}",
+            flush=True,
+        )
+    return out_metrics
 
 
 def run_dpo(
@@ -539,6 +772,7 @@ def save_and_export(
     raw_tokenizer: Any,
     text_tokenizer: Any,
     metrics: dict[str, Any],
+    loop_wrapper: Any = None,
 ) -> None:
     out_dir = Path(args.output_dir)
     adapter_dir = out_dir / "final_adapter"
@@ -548,6 +782,19 @@ def save_and_export(
     model.save_pretrained(str(adapter_dir))
     raw_tokenizer.save_pretrained(str(adapter_dir))
 
+    if loop_wrapper is not None:
+        import torch
+
+        loop_state = {
+            "alpha": loop_wrapper.alpha.detach().cpu(),
+            "beta": loop_wrapper.beta.detach().cpu(),
+            "loop_down": [m.state_dict() for m in loop_wrapper.loop_down],
+            "loop_up": [m.state_dict() for m in loop_wrapper.loop_up],
+            "summary": loop_wrapper.gate_summary(),
+        }
+        torch.save(loop_state, adapter_dir / "loop_state.pt")
+        print(f"[loop] saved loop_state.pt: {json.dumps(loop_state['summary'])}", flush=True)
+
     summary_path = adapter_dir / "run_summary.json"
     summary = {
         "model_id": args.model_id,
@@ -556,6 +803,9 @@ def save_and_export(
         "max_seq_length": args.max_seq_length,
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
+        "num_loops": args.num_loops,
+        "loop_layers": args.loop_layers if args.num_loops > 1 else 0,
+        "loop_rank": args.loop_rank if args.num_loops > 1 else 0,
         "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "metrics": metrics,
     }
@@ -609,14 +859,21 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
     try:
         use_bf16 = print_gpu_info()
-        model, raw_tokenizer, text_tokenizer = load_model_and_tokenizer(args)
+        model, raw_tokenizer, text_tokenizer, loop_wrapper = load_model_and_tokenizer(args)
+        trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         if args.stage == "sft":
             metrics = run_sft(args, model, text_tokenizer, use_bf16)
         else:
             metrics = run_dpo(args, model, text_tokenizer, use_bf16)
+        import torch
+
+        metrics["trainable_params"] = trainable_params
+        metrics["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / (1024**3), 2)
         metrics["elapsed_sec"] = round(time.monotonic() - t0, 1)
+        if loop_wrapper is not None:
+            metrics["loop"] = loop_wrapper.gate_summary()
         print(f"[done] metrics={json.dumps(metrics)}", flush=True)
-        save_and_export(args, model, raw_tokenizer, text_tokenizer, metrics)
+        save_and_export(args, model, raw_tokenizer, text_tokenizer, metrics, loop_wrapper=loop_wrapper)
         return 0
     finally:
         maybe_unassign_colab(args.auto_unassign)

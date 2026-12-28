@@ -71,6 +71,22 @@ python3 scripts/train_qwen38_openfrontier.py \
   --output-dir outputs/mi300x_run0
 ```
 
+
+## Experiment Log (Reproducible Runs)
+
+### 2026-12-28 — Pilot Ablation v1: `Qwen3-4B` (4-bit NF4, Free Colab T4 14.6 GB)
+Controlled apples-to-apples test on `aimar00/OpenFrontier-10K` (200 train rows, 32 held-out eval rows, 30 steps, `max_seq_length=2048`, `batch=1`, `grad_accum=4`, `lr=2e-4`, `seed=3407`, response-only loss):
+
+| Run | Config | Trainable Params | Train Loss | Held-out Eval Loss | Eval PPL | Peak VRAM | Learned Gates |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| **Run 0 (Baseline)** | Standard LoRA (`r=16`, `R=1`) | 33,030,144 | `1.5430` | `1.5098` | `4.5259` | 11.60 GB | — |
+| **Run 1a (Loop-LoRA)** | + `GatedLoopTailWrapper` (`layers[16:20]`, `R=2`, `loop_r=16`) | 33,112,066 (+0.248%) | `1.5431` | `1.5098` | `4.5260` | 10.32 GB | `alpha=0.002078`, `beta=0.000873`, `‖up‖=0.1445` |
+
+**Key Diagnostic Finding**:
+- Engineering validation passed cleanly: `GatedLoopTailWrapper` ran inside Unsloth's compiled `Qwen3DecoderLayer` on a free 14.6 GB T4 with zero OOM/NaN, and both scalar gates (`alpha`, `beta`) moved positively away from zero.
+- **Root cause of the tie**: Under AdamW at `lr=2e-4` with cosine decay over 30 steps, a zero-initialized scalar gate is step-size bounded to `|Δα| ≲ 0.003` (~0.2% open), keeping Loop 2 ~99.8% closed.
+- **Next iteration (`Run 1b`)**: Assign a dedicated higher learning rate group (`gate_lr = 1e-2` vs. `lora_lr = 2e-4`) to `(alpha, beta)` and train for `100+` steps so the gate can actually open and test latent depth impact.
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).
