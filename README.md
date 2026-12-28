@@ -87,6 +87,25 @@ Controlled apples-to-apples test on `aimar00/OpenFrontier-10K` (200 train rows, 
 - **Root cause of the tie**: Under AdamW at `lr=2e-4` with cosine decay over 30 steps, a zero-initialized scalar gate is step-size bounded to `|Δα| ≲ 0.003` (~0.2% open), keeping Loop 2 ~99.8% closed.
 - **Next iteration (`Run 1b`)**: Assign a dedicated higher learning rate group (`gate_lr = 1e-2` vs. `lora_lr = 2e-4`) to `(alpha, beta)` and train for `100+` steps so the gate can actually open and test latent depth impact.
 
+
+### 2026-12-28 — Pilot Ablation v2 (`Run 0b vs. Run 1b`, Dedicated `--gate-lr 0.02`, Free Colab T4)
+Same model (`unsloth/Qwen3-4B-unsloth-bnb-4bit`), `320` train rows, `32` unseen held-out eval rows, `60` steps, `max_seq_length=2048`, `seed=3407`, response-only loss; only adding a dedicated `gate_lr=0.02` (zero weight decay) parameter group for `(alpha, beta)`:
+
+| Run | Config | Trainable Params | Train Loss | Held-out Eval Loss | Eval PPL | Learned Gates (Step 60) |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| **Run 0b (Baseline)** | Standard LoRA (`r=16`, `R=1`) | 33,030,144 | `1.4585` | `1.4369` | `4.2075` | — |
+| **Run 1b (Loop-LoRA)** | + `GatedLoopTailWrapper` (`layers[16:20]`, `R=2`, `gate_lr=0.02`) | 33,112,066 (+0.248%) | **`1.4558`** (-0.185%) | **`1.4327`** (-0.292%) | **`4.1899`** (-0.418%) | `α=+0.2264`, `β=+0.1686`, `‖up‖=0.3290` |
+
+**Gate Opening Trajectory (`Run 1b`)**:
+- Step 10: `tanh(α) = +0.0805`, `tanh(β) = -0.0219`, `‖up‖ = 0.0679`
+- Step 20: `tanh(α) = +0.1847`, `tanh(β) = +0.0577`, `‖up‖ = 0.1879`
+- Step 30: `tanh(α) = +0.2044`, `tanh(β) = +0.1342`, `‖up‖ = 0.2782`
+- Step 40: `tanh(α) = +0.2150`, `tanh(β) = +0.1523`, `‖up‖ = 0.3185`
+- Step 50: `tanh(α) = +0.2251`, `tanh(β) = +0.1664`, `‖up‖ = 0.3280`
+- Step 60: `tanh(α) = +0.2264`, `tanh(β) = +0.1686`, `‖up‖ = 0.3290`
+
+**Takeaway**: Giving the zero-init scalar gates a dedicated LR unlocked smooth, stable gate opening (`22.6%` residual loop + `16.9%` U-Net skip anchor) and produced a clean pilot held-out gain (`-0.0042` eval loss / `-0.0176` PPL) with only `323 KB` (`+0.248%`) of extra loop weights. *(Pilot signal on 32 held-out rows / 1 seed; next step is scaling to larger eval sets, task-level accuracy, Two-Tier KV `Run 2`, and `Qwen3.8-27B`.)*
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).

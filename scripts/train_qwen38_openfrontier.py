@@ -150,6 +150,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Rank of the loop-specific low-rank projection ΔW^(r).",
     )
     parser.add_argument(
+        "--gate-lr",
+        type=float,
+        default=0.0,
+        help="Optional dedicated learning rate for scalar loop gates alpha/beta (0 = use main --lr).",
+    )
+    parser.add_argument(
         "--eval-samples",
         type=int,
         default=0,
@@ -581,13 +587,36 @@ def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any, Any, A
     return model, raw_tokenizer, text_tokenizer, loop_wrapper
 
 
+def split_gate_optimizer_groups(optimizer: Any, gate_params: list[Any], gate_lr: float) -> Any:
+    """Move scalar loop gate parameters into a dedicated optimizer group with gate_lr and zero decay."""
+    if not gate_params or gate_lr <= 0:
+        return optimizer
+    gate_ids = {id(p) for p in gate_params}
+    new_groups: list[dict[str, Any]] = []
+    for group in optimizer.param_groups:
+        kept = [p for p in group["params"] if id(p) not in gate_ids]
+        if kept:
+            g = dict(group)
+            g["params"] = kept
+            new_groups.append(g)
+    gate_group = {k: v for k, v in optimizer.param_groups[0].items() if k != "params"}
+    gate_group["params"] = list(gate_params)
+    gate_group["lr"] = gate_lr
+    gate_group["weight_decay"] = 0.0
+    new_groups.append(gate_group)
+    optimizer.param_groups = new_groups
+    return optimizer
+
+
 def run_sft(
     args: argparse.Namespace,
     model: Any,
     text_tokenizer: Any,
     use_bf16: bool,
+    loop_wrapper: Any = None,
 ) -> dict[str, Any]:
     from datasets import load_dataset
+    from transformers import TrainerCallback
     from trl import SFTConfig, SFTTrainer
 
     if args.train_file:
@@ -631,8 +660,22 @@ def run_sft(
 
     lr = args.lr if args.lr is not None else 2e-4
     sft_config = SFTConfig(**build_sft_config_kwargs(SFTConfig, args, lr=lr, use_bf16=use_bf16))
+
+    trainer_cls = SFTTrainer
+    if loop_wrapper is not None and args.gate_lr > 0:
+        gate_params = [loop_wrapper.alpha, loop_wrapper.beta]
+        gate_lr = args.gate_lr
+
+        class GateLRSFTTrainer(SFTTrainer):
+            def create_optimizer(self) -> Any:
+                opt = super().create_optimizer()
+                return split_gate_optimizer_groups(opt, gate_params, gate_lr)
+
+        trainer_cls = GateLRSFTTrainer
+        print(f"[loop] enabled dedicated gate_lr={gate_lr} for alpha/beta (main lr={lr})", flush=True)
+
     trainer_kwargs = build_sft_trainer_kwargs(
-        SFTTrainer,
+        trainer_cls,
         model=model,
         text_tokenizer=text_tokenizer,
         train_dataset=ds,
@@ -640,7 +683,22 @@ def run_sft(
         training_args=sft_config,
         max_seq_length=args.max_seq_length,
     )
-    trainer = SFTTrainer(**trainer_kwargs)
+    trainer = trainer_cls(**trainer_kwargs)
+
+    gate_trajectory: list[dict[str, Any]] = []
+    if loop_wrapper is not None:
+        class GateTelemetryCallback(TrainerCallback):
+            def on_log(self, cb_args: Any, state: Any, control: Any, logs: Any = None, **kwargs: Any) -> None:
+                snap = loop_wrapper.gate_summary()
+                snap["step"] = int(state.global_step)
+                gate_trajectory.append(snap)
+                print(
+                    f"[gate step={snap['step']}] alpha_tanh={snap['alpha_tanh']} "
+                    f"beta_tanh={snap['beta_tanh']} loop_up_norm={snap['loop_up_norm']}",
+                    flush=True,
+                )
+
+        trainer.add_callback(GateTelemetryCallback())
 
     if args.responses_only:
         try:
@@ -666,6 +724,8 @@ def run_sft(
         "global_step": result.global_step,
         "training_loss": float(result.training_loss),
     }
+    if gate_trajectory:
+        out_metrics["gate_trajectory"] = gate_trajectory
     if eval_ds is not None:
         import math
 
@@ -862,7 +922,7 @@ def main(argv: list[str] | None = None) -> int:
         model, raw_tokenizer, text_tokenizer, loop_wrapper = load_model_and_tokenizer(args)
         trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         if args.stage == "sft":
-            metrics = run_sft(args, model, text_tokenizer, use_bf16)
+            metrics = run_sft(args, model, text_tokenizer, use_bf16, loop_wrapper=loop_wrapper)
         else:
             metrics = run_dpo(args, model, text_tokenizer, use_bf16)
         import torch
