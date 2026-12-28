@@ -1,0 +1,21 @@
+# Artifacts, datasets, and model weights
+artifacts/
+outputs/
+*.jsonl
+*.jsonl.gz
+*.stats.json
+*.safetensors
+*.gguf
+*.bin
+*.pt
+
+# Secrets & local overrides
+.env
+*.local.env
+
+# Python / OS
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
