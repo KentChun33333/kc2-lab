@@ -35,10 +35,12 @@ kc2-lab/
 │   ├── research_plan.html          # Interactive Traditional Chinese visual guide (offline-ready)
 │   ├── result_01.html              # Experiment Report 01 (Run 0 vs Run 1 + alpha/beta trajectory)
 │   ├── review_result_01.html       # Peer-review & 4-bias audit + Experiment 02 unbiased protocol
-│   └── result_02.html              # Experiment Report 02 (Unbiased 3-Way Ref_T1 vs T23, T=1/2/3)
+│   ├── result_02.html              # Experiment Report 02 (Unbiased 3-Way Ref_T1 vs T23, T=1/2/3)
+│   └── result_03.html              # Experiment Report 03 / Run 2 (5.00x Two-Tier KV + Loop-2, 0%->91.7%)
 ├── scripts/
 │   ├── prepare_dataset.py          # Local 0-GPU dataset curation, length filtering & .jsonl.gz packing
 │   ├── train_qwen38_openfrontier.py# Unsloth FastModel + TRL SFT/DPO trainer (CUDA & ROCm ready)
+│   ├── two_tier_kv_eval.py         # Run 2 zero-shot Two-Tier KV (Pool-8x & K4V2) + Loop-2 benchmark
 │   └── run_on_colab.sh             # Local controller using Google's official google-colab-cli
 ├── LICENSE                         # MIT
 └── README.md
@@ -124,6 +126,25 @@ Protocol from [`docs/review_result_01.html`](docs/review_result_01.html) on free
 2. **Strict Monotonic Depth Scaling (`T=1 > T=2 > T=3`)** with a single shared pair `(α, β)` and zero extra `γ`/`ζ` parameters (`T=3` PPL `4.4260` vs. `Ref_T1` `4.4413`).
 3. **Emergent Gate Self-Calibration**: Under `T ∈ {2, 3}` + Lean 4 proofs, `tanh(α)` automatically scaled down (`+0.226 → +0.136`) for multi-step stability while `tanh(β)` rose (`+0.169 → +0.218`) to anchor `h_in` via the U-Net skip connection.
 4. **Low Compute Overhead & Clean Fast-Mode Fallback**: Pure training runtime overhead is only `+2.2%` (`rank=0`) / `+3.5%` (`rank=16`), and untrained `T=1` fallback degrades by only `+0.021%` vs. `Ref_T1`.
+
+### 2026-12-29 — Experiment 03 / Run 2: Two-Tier KV Compression + Loop-2 Sparse Residual Retrieval
+Zero-shot, training-free validation (`scripts/two_tier_kv_eval.py`) on `unsloth/Qwen3-4B-unsloth-bnb-4bit` (Free Colab T4, `0 CU`, bit-identical across two independent VMs) over `24` long-context multi-domain needle prompts (`avg 3,741.9` tokens, 40–56 lookalike distractors per doc, `audit_id`, `exact_amount`, `lean_theorem`, `sys_secret`, depths `12%–82%` strictly inside the compressed body):
+
+| Method | Active KV Comp | Strict EM | Verbatim Value Match* | Char F1 | Answer NLL (PPL) | Decode Latency (vs Full) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Full FP16 KV (Oracle Ceiling)** | `1.00×` | `87.50%` (21/24) | **`100.00%`** (24/24) | `98.61%` | `0.1401` (`1.15`) | `2,315 ms` (base) |
+| **Pool-8× Tier-1 Only (`T=1`)** | `7.14×` | `0.00%` (0/24) | `0.00%` (0/24) | `34.67%` | `4.7271` (`112.97`) | `1,910 ms` (`-17.5%`) |
+| **Pool-8× + Random Top-8 (Control)** | `5.00×` | `4.17%` (1/24) | `4.17%` (1/24) | `36.82%` | `3.9955` (`54.35`) | `1,565 ms` (`-32.4%`) |
+| **Pool-8× + Loop-2 Vanilla Top-8 (v1)** | `5.00×` | `66.67%` (16/24) | `75.00%` (18/24) | `87.47%` | `0.9901` (`2.69`) | `1,610 ms` (`-30.5%`) |
+| **Pool-8× + Loop-2 Diff-Halo Top-8 (v2)** | **`5.00×`** | **`75.00%`** (18/24) | **`91.67%`** (22/24) | **`91.53%`** | **`0.5687`** (`1.77`) | **`1,572 ms` (`-32.1%`)** |
+| **K4V2-g64 + Loop-2 Vanilla Top-8 (Axis 1)** | `3.50×` | `8.33%` (2/24) | — | `52.57%` | `1.0824` (`2.95`) | `2,386 ms` (`+3.0%`) |
+
+*\*Ignoring the optional `0x` prefix omitted even by uncompressed `Full FP16` on 3/6 hex digests (`Full FP16` = `24/24`; `Pool-8× + Loop-2 Diff-Halo` = `22/24`, including `6/6` audit codes, `6/6` exact dollar amounts, `6/6` 8-char hex digests, and `4/6` Lean 4 theorem names).*
+
+**Key Findings** (full interactive report in [`docs/result_03.html`](docs/result_03.html)):
+1. **5.00× Active KV Compression + 32.1% Faster Decode + 91.67% Recall**: Single-pass `Pool-8×` collapses to `0.00%` (`PPL 112.97`) and matched-budget `Random Top-8` stays at `4.17%`, while unsupervised Loop-1 attention routing + Loop-2 sparse Tier-2 splicing restores **`91.67%`** verbatim value recall (`PPL 1.77`, a **63.8×** PPL drop) while running **32.1% faster** than Full FP16 with zero custom CUDA kernels.
+2. **Time-Space Transform Coding (`Pool-8×`) Beats Quantization-Only (`K4V2`)**: Shrinking the 93% background distractors `8×` in token count gives restored Top-8 exact blocks an automatic **8× signal-to-noise boost** in softmax and real decode speedup, whereas `K4V2` keeps all ~3,480 noisy 2-bit background slots competing in the denominator (`8.33%` EM).
+3. **Differential Attention + Boundary Halo (`ReLU(A_last - A_first)` + `{b, b+1, b-1}` within fixed `k=8`)**: Cancels query-independent attention sinks with zero hardcoded exclusions and fixes block-boundary splits, lifting full-span Loop-1 hit rate from `83.3% → 91.7%` and doubling Lean 4 EM (`33.3% → 66.7%`).
 
 ## License
 
