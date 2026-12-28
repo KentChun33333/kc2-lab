@@ -36,7 +36,8 @@ kc2-lab/
 │   ├── result_01.html              # Experiment Report 01 (Run 0 vs Run 1 + alpha/beta trajectory)
 │   ├── review_result_01.html       # Peer-review & 4-bias audit + Experiment 02 unbiased protocol
 │   ├── result_02.html              # Experiment Report 02 (Unbiased 3-Way Ref_T1 vs T23, T=1/2/3)
-│   └── result_03.html              # Experiment Report 03 / Run 2 (5.00x Two-Tier KV + Loop-2, 0%->91.7%)
+│   ├── result_03.html              # Experiment Report 03 / Run 2 (5.00x Two-Tier KV + Loop-2, 0%->91.7%)
+│   └── review_result_03.html       # Post-Run 2 architecture review, K4V2 forensics & HBM/Host memory boundary
 ├── scripts/
 │   ├── prepare_dataset.py          # Local 0-GPU dataset curation, length filtering & .jsonl.gz packing
 │   ├── train_qwen38_openfrontier.py# Unsloth FastModel + TRL SFT/DPO trainer (CUDA & ROCm ready)
