@@ -39,7 +39,8 @@ kc2-lab/
 │   ├── result_03.html              # Experiment Report 03 / Run 2 (5.00x Two-Tier KV + Loop-2, 0%->91.7%)
 │   ├── review_result_03.html       # Post-Run 2 architecture review, K4V2 forensics & HBM/Host memory boundary
 │   ├── result_04.html              # Experiment Report 04 (Public 4-Benchmark: LongBench x3 + BABILong-4K, 97.0% @ 4.71x KV)
-│   └── result_05.html              # Experiment Report 05 / M2 (True End-to-End Timing: 1.89x @ 128 tok, 9.4-tok break-even)
+│   ├── result_05.html              # Experiment Report 05 / M2 (True End-to-End Timing: 1.89x @ 128 tok, 9.4-tok break-even)
+│   └── review_result_05.html       # Consolidated Exp 01-05 review, 128K KV VRAM scaling & 5-track research portfolio
 ├── scripts/
 │   ├── prepare_dataset.py          # Local 0-GPU dataset curation, length filtering & .jsonl.gz packing
 │   ├── prepare_public_eval.py      # Local 0-GPU curator for LongBench (HotpotQA/MultiFieldQA/RepoBench-P) + BABILong-4K
