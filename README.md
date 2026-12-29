@@ -37,11 +37,14 @@ kc2-lab/
 │   ├── review_result_01.html       # Peer-review & 4-bias audit + Experiment 02 unbiased protocol
 │   ├── result_02.html              # Experiment Report 02 (Unbiased 3-Way Ref_T1 vs T23, T=1/2/3)
 │   ├── result_03.html              # Experiment Report 03 / Run 2 (5.00x Two-Tier KV + Loop-2, 0%->91.7%)
-│   └── review_result_03.html       # Post-Run 2 architecture review, K4V2 forensics & HBM/Host memory boundary
+│   ├── review_result_03.html       # Post-Run 2 architecture review, K4V2 forensics & HBM/Host memory boundary
+│   └── result_04.html              # Experiment Report 04 (Public 4-Benchmark: LongBench x3 + BABILong-4K, 97.0% @ 4.71x KV)
 ├── scripts/
 │   ├── prepare_dataset.py          # Local 0-GPU dataset curation, length filtering & .jsonl.gz packing
+│   ├── prepare_public_eval.py      # Local 0-GPU curator for LongBench (HotpotQA/MultiFieldQA/RepoBench-P) + BABILong-4K
 │   ├── train_qwen38_openfrontier.py# Unsloth FastModel + TRL SFT/DPO trainer (CUDA & ROCm ready)
 │   ├── two_tier_kv_eval.py         # Run 2 zero-shot Two-Tier KV (Pool-8x & K4V2) + Loop-2 benchmark
+│   ├── two_tier_kv_public_eval.py  # Public 4-benchmark evaluator (official QA F1, BABILong EM, Code EditSim)
 │   └── run_on_colab.sh             # Local controller using Google's official google-colab-cli
 ├── LICENSE                         # MIT
 └── README.md
@@ -146,6 +149,22 @@ Zero-shot, training-free validation (`scripts/two_tier_kv_eval.py`) on `unsloth/
 1. **5.00× Active KV Compression + 32.1% Faster Decode + 91.67% Recall**: Single-pass `Pool-8×` collapses to `0.00%` (`PPL 112.97`) and matched-budget `Random Top-8` stays at `4.17%`, while unsupervised Loop-1 attention routing + Loop-2 sparse Tier-2 splicing restores **`91.67%`** verbatim value recall (`PPL 1.77`, a **63.8×** PPL drop) while running **32.1% faster** than Full FP16 with zero custom CUDA kernels.
 2. **Time-Space Transform Coding (`Pool-8×`) Beats Quantization-Only (`K4V2`)**: Shrinking the 93% background distractors `8×` in token count gives restored Top-8 exact blocks an automatic **8× signal-to-noise boost** in softmax and real decode speedup, whereas `K4V2` keeps all ~3,480 noisy 2-bit background slots competing in the denominator (`8.33%` EM).
 3. **Differential Attention + Boundary Halo (`ReLU(A_last - A_first)` + `{b, b+1, b-1}` within fixed `k=8`)**: Cancels query-independent attention sinks with zero hardcoded exclusions and fixes block-boundary splits, lifting full-span Loop-1 hit rate from `83.3% → 91.7%` and doubling Lean 4 EM (`33.3% → 66.7%`).
+
+### 2026-12-29 — Experiment 04: Public 4-Benchmark Validation (`LongBench` × 3 + `BABILong-4K`)
+Zero-shot evaluation (`scripts/two_tier_kv_public_eval.py`) of `Pool-8× Two-Tier KV + Loop-2` on `unsloth/Qwen3-4B-unsloth-bnb-4bit` across **`48` real public tasks** (`12` per benchmark, avg **`4,230.9`** tokens, max `5,600` tokens, fixed `8%` exact block ratio -> **`4.71×` Active KV**, peak VRAM `7.48 GB` on free Colab T4 `0 CU`):
+
+| Public Benchmark (Official Metric) | Avg Ctx | Full FP16 (`1.00×`) | Pool-8× T=1 (`7.2×`) | Random Top-k (`4.7×`) | Loop-2 Vanilla (`4.7×`) | Loop-2 Diff-Halo (`4.7×`) | Decode Speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **LongBench / HotpotQA** (Multi-Hop QA F1) | `4,535` | `65.73` | `53.47` (`81.3%`) | `61.01` (`92.8%`) | **`74.07`** (`112.7%`) | `69.34` (`105.5%`) | **`-41.1%`** |
+| **LongBench / MultiFieldQA** (Real Docs F1) | `3,791` | `63.09` | `22.36` (`35.4%`) | `28.28` (`44.8%`) | **`55.76`** (`88.4%`) | `49.73` (`78.8%`) | **`-36.2%`** |
+| **BABILong-4K / QA2** (NeurIPS '24 EM) | `3,519` | `16.67` | `0.00` (`0.0%`) | `0.00` (`0.0%`) | **`16.67`** (`100.0%`) | **`16.67`** (`100.0%`) | **`-32.8%`** |
+| **LongBench / RepoBench-P** (Code EditSim) | `5,078` | `58.89` | `52.09` (`88.5%`) | `52.97` (`89.9%`) | `51.72` (`87.8%`) | **`56.97`** (`96.7%`) | **`-51.6%`** |
+| **OVERALL MACRO AVG (`n=48`)** | **`4,231`** | **`51.09`** (`100%`) | `31.98` (`62.6%`) | `35.57` (`69.6%`) | **`49.55` (`97.0%`)** | **`48.18` (`94.3%`)** | **`-44.0%`** |
+
+**Key Findings** (full interactive report in [`docs/result_04.html`](docs/result_04.html)):
+1. **97.0% Full-KV Retention at `4.71×` Active KV & `-44.0%` Faster Decode**: Across 48 unmodified public tasks (`2,772 ms → 1,551 ms`; `-51.6%` on 5K-token RepoBench-P), unsupervised Loop-2 preserves `97.0%` (`Vanilla`) / `94.3%` (`Diff-Halo`) of Full FP16 quality while far outperforming `Pool-8× T=1` (`62.6%`) and matched-budget `Random Top-k` (`69.6%`).
+2. **Sparse Denoising Bonus on Multi-Hop QA**: Compressing ~8 distractor Wikipedia passages `8×` let both Loop-2 variants **beat uncompressed Full FP16** on `HotpotQA` (`74.07` / `69.34` vs. `65.73`, up to **`112.7%`**).
+3. **Clear Task Specialization**: Distributed multi-hop QA (`HotpotQA`, `MultiFieldQA`) prefers wider independent anchor diversity (`Vanilla`), whereas contiguous cross-file code (`RepoBench-P`) strongly favors `{b, b+1, b-1}` boundary halos (`Diff-Halo`: `56.97` vs. `51.72`, `96.7%` of Full).
 
 ## License
 
