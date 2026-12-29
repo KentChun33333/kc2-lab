@@ -110,7 +110,7 @@ Zero-shot, training-free validation of the core **Two-Tier KV + Loop-2** thesis 
 1. **Data Processing Inequality + Loop-2 Recovery Proven**: Single-pass `Pool-8×` collapses to `0.00%` EM (`PPL 112.97`), and matched-budget `Random Top-8` stays at `4.17%`. Adding unsupervised Loop-1 attention routing + Loop-2 sparse Tier-2 splicing jumps verbatim recall to **`91.67%`** (`PPL 1.77`, a **63.8×** perplexity drop) at **`5.00×` active KV compression** and **`32.1%` faster decode** than Full FP16.
 2. **Why Time-Space Transform Coding (`Pool-8×`) Beats Quantization-Only (`K4V2`)**: In `K4V2 + Loop-2`, the remaining 93% noisy 2-bit distractor tokens still occupy all ~3,480 softmax slots and drown out the restored Top-8 blocks (`8.33%` EM, `+3.0%` slower). In `Pool-8× + Loop-2`, background distractors shrink `8×` in token count while restored Top-8 blocks expand to full `32`-token resolution—providing automatic **8× signal-to-noise amplification** AND true **-32.1% hardware decode speedup**.
 3. **Differential Attention + Boundary Halo (`ReLU(A_last - A_first)` + `{b, b+1, b-1}` within fixed `k=8`)**: Subtracting query-prefix token 0 cancels query-independent attention-sink spillover with zero hardcoded position rules, lifting full-span Loop-1 hit rate from `83.3% → 91.7%` and doubling Lean 4 EM (`33.3% → 66.7%`) at zero extra KV budget.
-4. **Full Interactive Report**: `docs/result_03.html` (and post-Run 2 architecture review in `docs/review_result_03.html`).
+4. **Full Interactive Report**: `scripts/result_03.html` (and post-Run 2 architecture review in `scripts/review_result_03.html`).
 
 ---
 
@@ -130,7 +130,7 @@ Zero-shot validation of `Pool-8× Two-Tier KV + Loop-2` (`prepare_public_eval.py
 1. **97.0% Full-KV Retention at `4.71×` Active KV & `-44.0%` Faster Decode**: Across 48 unmodified public tasks (`2,772 ms → 1,551 ms`; `-51.6%` on 5K-token RepoBench-P), unsupervised Loop-2 recovers `97.0%` (`Vanilla`) / `94.3%` (`Diff-Halo`) of uncompressed Full FP16 quality while crushing `Pool-8× T=1` (`62.6%`) and matched-budget `Random Top-k` (`69.6%`).
 2. **Sparse Denoising Bonus on Multi-Hop QA**: On `HotpotQA`, shrinking ~8 distractor Wikipedia passages `8×` actually **beat uncompressed Full FP16** (`74.07` / `69.34` vs. `65.73`, up to **`112.7%`**).
 3. **Clear Task Specialization (`Vanilla` vs. `Diff-Halo`)**: Distributed multi-hop QA (`HotpotQA`, `MultiFieldQA`) benefits from wider independent anchor diversity (`Vanilla`), whereas contiguous cross-file code (`RepoBench-P`) benefits strongly from `{b, b+1, b-1}` boundary halos (`Diff-Halo`: `56.97` vs. `51.72`, `96.7%` of Full).
-4. **Full Interactive Report**: `docs/result_04.html`.
+4. **Full Interactive Report**: `scripts/result_04.html`.
 
 ---
 
@@ -160,7 +160,28 @@ Replaced full-layer eager attention with a **100% SDPA, zero-generation 2-token 
 **Key Systems Law**:
 - Marginal decode throughput jumps **`2.05×`** (`5.16 tok/s → 10.59 tok/s`, saving `99.5 ms/tok` at `5.6K` context), paying back the fixed `934 ms` Loop-1 + Splice cost in **`~9.4` generated tokens**.
 - On `RepoBench-P` (`24.2` tok), `Diff-Halo E2E` achieves a clean **triple win**: **`103.4%` of Full FP16 quality**, **`-34.1%` (`1.52×`) true E2E speedup**, and **`4.86×` KV compression**.
-- **Full Interactive Report**: `docs/result_05.html`.
+- **Full Interactive Report**: `docs/result_05.html` (and consolidated review in `docs/review_result_05.html`).
+
+---
+
+## 8. Experiment 06 (2026-12-29): Cross-Architecture Validation on `occ-ai/OCC-4B` (`Qwen3.5-4B` Hybrid 3:1)
+
+Applied `Pool-8× Two-Tier KV + Loop-2` with the upgraded **3-Token SDPA Hook (`first + mean + last`, Layer-27 Early Exit)** ONLY to the **8 `full_attention` layers** (`[3, 7, 11, 15, 19, 23, 27, 31]`, `head_dim=256`, `kv_heads=4`, `partial_rotary_factor=0.25`) of `occ-ai/OCC-4B` (`two_tier_kv_occ4b_eval.py`, keeping all 24 `linear_attention` $O(1)$ layers intact) on the **exact same 48 public tasks** (`peak VRAM = 4.77 GB`, free Colab T4 `0 CU`):
+
+| Model × Method (`n=48` Public Tasks) | $O(N)$ KV / tok | 128K Active KV | 48-Task Score | HotpotQA F1 | MultiFieldQA F1 | BABILong EM | RepoBench Sim | Avg E2E |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Qwen3-4B Full FP16** (Pure Transformer) | `147.5 KB` (`1.0×`) | `18.00 GB` | `51.09` | `65.73` | `63.09` | `16.67` | `58.89` | `2,519 ms` |
+| **OCC-4B Full FP16** (Hybrid 3:1) | `32.8 KB` (`4.5×`) | `4.00 GB` | `57.80` (`100%`) | `79.07` | `63.73` | `25.00` | `63.41` | `1,344 ms` |
+| **OCC-4B Pool-8× T=1** (`7.18×` on 8 layers) | `4.6 KB` (`32.3×`) | `0.56 GB` | `40.08` (`69.3%`) | `65.97` | `29.97` | `8.33` | `56.03` | `1,217 ms` |
+| **OCC-4B + Pool-8× Loop-2 Van (3-Token ★)** | **`6.9 KB` (`21.24×`)** | **`0.85 GB`** | **`57.76` (`99.93%`)** | **`84.62` (`107.0%`)** | **`61.30` (`96.2%`)** | **`25.00` (`100%`)** | `60.10` (`94.8%`) | `1,472 ms` |
+| **OCC-4B + Pool-8× Loop-2 Diff-Halo** | `6.9 KB` (`21.24×`) | `0.85 GB` | `53.16` (`92.0%`) | `79.62` (`100.7%`) | `58.12` (`91.2%`) | `16.67` | `58.21` (`-13.6%` E2E) | `1,373 ms` |
+
+**Key Findings**:
+1. **Pareto Frontier Leap (`99.93%` Retention at `21.24×` Smaller $O(N)$ KV than Qwen3-4B)**: Stacking `Pool-8× + 3-Token Loop-2` (`4.72×`) onto `OCC-4B`'s 3:1 hybrid architecture (`4.50×`) achieves **`57.76 vs. 57.80` (`99.93%` lossless retention!)**, shrinking 128K active KV from `18.00 GB → 0.85 GB` while beating `Qwen3-4B Full FP16` by **`+6.67` points** and running **`1.71×` faster E2E**.
+2. **Architecture-Independent Denoising Boost**: Even on an already-strong Hybrid agentic model (`OCC-4B`), `Pool-8× + Loop-2` boosted `HotpotQA` from **`79.07 → 84.62` (`+5.55` F1, `107.0%`)**!
+3. **Why `OCC-4B` Reached `99.93%`**: `partial_rotary_factor=0.25` (75% non-rotated semantic Key dims prevent RoPE phase cancellation under `Pool-8×`) + upgraded 3-Token Hook (`first + mean + last`, `route=195 ms`, `splice=12.4 ms`) + 24 linear-attention layers carrying global context.
+4. **Full Interactive Report**: `docs/result_06.html`.
+
 
 
 

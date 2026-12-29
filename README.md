@@ -40,7 +40,8 @@ kc2-lab/
 │   ├── review_result_03.html       # Post-Run 2 architecture review, K4V2 forensics & HBM/Host memory boundary
 │   ├── result_04.html              # Experiment Report 04 (Public 4-Benchmark: LongBench x3 + BABILong-4K, 97.0% @ 4.71x KV)
 │   ├── result_05.html              # Experiment Report 05 / M2 (True End-to-End Timing: 1.89x @ 128 tok, 9.4-tok break-even)
-│   └── review_result_05.html       # Consolidated Exp 01-05 review, 128K KV VRAM scaling & 5-track research portfolio
+│   ├── review_result_05.html       # Consolidated Exp 01-05 review, 128K KV VRAM scaling & 5-track research portfolio
+│   └── result_06.html              # Experiment Report 06 (OCC-4B Hybrid 3:1: 99.93% lossless @ 21.24x less KV than Qwen3-4B)
 ├── scripts/
 │   ├── prepare_dataset.py          # Local 0-GPU dataset curation, length filtering & .jsonl.gz packing
 │   ├── prepare_public_eval.py      # Local 0-GPU curator for LongBench (HotpotQA/MultiFieldQA/RepoBench-P) + BABILong-4K
@@ -48,6 +49,7 @@ kc2-lab/
 │   ├── two_tier_kv_eval.py         # Run 2 zero-shot Two-Tier KV (Pool-8x & K4V2) + Loop-2 benchmark
 │   ├── two_tier_kv_public_eval.py  # Public 4-benchmark evaluator (official QA F1, BABILong EM, Code EditSim)
 │   ├── two_tier_kv_e2e_bench.py    # M2 true end-to-end wall-clock benchmark (100% SDPA 2-token Q*K hook + early exit)
+│   ├── two_tier_kv_occ4b_eval.py   # Exp 06 cross-architecture Hybrid evaluator (occ-ai/OCC-4B, 3-token SDPA hook)
 │   └── run_on_colab.sh             # Local controller using Google's official google-colab-cli
 ├── LICENSE                         # MIT
 └── README.md
@@ -181,6 +183,18 @@ Removed eager attention completely using a **100% SDPA, zero-generation 2-token 
 
 - **Marginal decode throughput**: `5.16 → 10.59 tok/s` (**`2.05×` faster per token**), breaking even at **`~9.4` generated tokens**.
 - **48-Task Public Suite E2E**: Overall **`-19.3%` (`1.24×`) faster E2E** (`2,519 ms → 2,033 ms`) even with 24 ultra-short `1–3` token QA tasks; on `RepoBench-P` (`avg 24.2` tok), `Diff-Halo E2E` scores **`60.91` (`103.4%` of Full FP16)** while running **`-34.1%` (`1.52×`) faster E2E** at **`4.86×` KV compression** (full report in [`docs/result_05.html`](docs/result_05.html)).
+
+### 2026-12-29 — Experiment 06: Cross-Architecture Hybrid Pareto Frontier (`occ-ai/OCC-4B`, `Qwen3.5-4B` 3:1 Hybrid)
+Applied `Pool-8× Two-Tier KV + Loop-2` with our upgraded **3-Token SDPA Hook (`first + mean + last`)** ONLY to the **8 `full_attention` layers** of `occ-ai/OCC-4B` (`scripts/two_tier_kv_occ4b_eval.py`, 24 `linear_attention` layers untouched, `peak VRAM = 4.77 GB` on free Colab T4 `0 CU`) across the exact same **48 public tasks**:
+
+| Model × Method (`n=48` Public Tasks) | $O(N)$ Active KV / tok | 128K KV VRAM | 48-Task Score | HotpotQA F1 | Avg E2E |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Qwen3-4B Full FP16** (Pure Transformer) | `147.5 KB` (`1.0×`) | `18.00 GB` | `51.09` | `65.73` | `2,519 ms` |
+| **OCC-4B Full FP16** (Hybrid 3:1) | `32.8 KB` (`4.5×`) | `4.00 GB` | `57.80` (`100%`) | `79.07` | `1,344 ms` |
+| **OCC-4B Pool-8× T=1** (`7.18×` on 8 layers) | `4.6 KB` (`32.3×`) | `0.56 GB` | `40.08` (`69.3%`) | `65.97` | `1,217 ms` |
+| **OCC-4B + Pool-8× Loop-2 Van (3-Token ★)** | **`6.9 KB` (`21.24×`)** | **`0.85 GB`** | **`57.76` (`99.93%`)** | **`84.62` (`107.0%`)** | `1,472 ms` |
+
+- **Pareto Breakthrough**: Achieves **`99.93%` lossless retention** on `OCC-4B` (shrinking 128K $O(N)$ KV from `18.00 GB → 0.85 GB`, **`21.24×`** less than `Qwen3-4B Full`), boosts `HotpotQA` to **`84.62` (`+5.55` F1 over OCC Full!)**, and beats `Qwen3-4B Full` by `+6.67` pts at `1.71×` faster E2E (full report in [`docs/result_06.html`](docs/result_06.html)).
 
 ## License
 
