@@ -38,13 +38,15 @@ kc2-lab/
 │   ├── result_02.html              # Experiment Report 02 (Unbiased 3-Way Ref_T1 vs T23, T=1/2/3)
 │   ├── result_03.html              # Experiment Report 03 / Run 2 (5.00x Two-Tier KV + Loop-2, 0%->91.7%)
 │   ├── review_result_03.html       # Post-Run 2 architecture review, K4V2 forensics & HBM/Host memory boundary
-│   └── result_04.html              # Experiment Report 04 (Public 4-Benchmark: LongBench x3 + BABILong-4K, 97.0% @ 4.71x KV)
+│   ├── result_04.html              # Experiment Report 04 (Public 4-Benchmark: LongBench x3 + BABILong-4K, 97.0% @ 4.71x KV)
+│   └── result_05.html              # Experiment Report 05 / M2 (True End-to-End Timing: 1.89x @ 128 tok, 9.4-tok break-even)
 ├── scripts/
 │   ├── prepare_dataset.py          # Local 0-GPU dataset curation, length filtering & .jsonl.gz packing
 │   ├── prepare_public_eval.py      # Local 0-GPU curator for LongBench (HotpotQA/MultiFieldQA/RepoBench-P) + BABILong-4K
 │   ├── train_qwen38_openfrontier.py# Unsloth FastModel + TRL SFT/DPO trainer (CUDA & ROCm ready)
 │   ├── two_tier_kv_eval.py         # Run 2 zero-shot Two-Tier KV (Pool-8x & K4V2) + Loop-2 benchmark
 │   ├── two_tier_kv_public_eval.py  # Public 4-benchmark evaluator (official QA F1, BABILong EM, Code EditSim)
+│   ├── two_tier_kv_e2e_bench.py    # M2 true end-to-end wall-clock benchmark (100% SDPA 2-token Q*K hook + early exit)
 │   └── run_on_colab.sh             # Local controller using Google's official google-colab-cli
 ├── LICENSE                         # MIT
 └── README.md
@@ -165,6 +167,19 @@ Zero-shot evaluation (`scripts/two_tier_kv_public_eval.py`) of `Pool-8× Two-Tie
 1. **97.0% Full-KV Retention at `4.71×` Active KV & `-44.0%` Faster Decode**: Across 48 unmodified public tasks (`2,772 ms → 1,551 ms`; `-51.6%` on 5K-token RepoBench-P), unsupervised Loop-2 preserves `97.0%` (`Vanilla`) / `94.3%` (`Diff-Halo`) of Full FP16 quality while far outperforming `Pool-8× T=1` (`62.6%`) and matched-budget `Random Top-k` (`69.6%`).
 2. **Sparse Denoising Bonus on Multi-Hop QA**: Compressing ~8 distractor Wikipedia passages `8×` let both Loop-2 variants **beat uncompressed Full FP16** on `HotpotQA` (`74.07` / `69.34` vs. `65.73`, up to **`112.7%`**).
 3. **Clear Task Specialization**: Distributed multi-hop QA (`HotpotQA`, `MultiFieldQA`) prefers wider independent anchor diversity (`Vanilla`), whereas contiguous cross-file code (`RepoBench-P`) strongly favors `{b, b+1, b-1}` boundary halos (`Diff-Halo`: `56.97` vs. `51.72`, `96.7%` of Full).
+
+### 2026-12-29 — Experiment 05 (M2): True End-to-End Wall-Clock Timing Closure (`Qwen3-4B`)
+Removed eager attention completely using a **100% SDPA, zero-generation 2-token `Q·K_coarse` Hook + Layer-29 Early Exit** (`scripts/two_tier_kv_e2e_bench.py`, `2.24e-8` max error vs. eager) and measured exact `torch.cuda.synchronize()` wall-clock `t_e2e = t_loop1_route + t_splice + t_loop2_decode` vs. `Full FP16` on free Colab T4 (`0 CU`):
+
+| Output Length (`ctx=5,600`, `4.88×` KV) | Full FP16 E2E | Loop-1 Route + Splice | Loop-2 Decode | Ours Total E2E | True E2E Speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **16 tokens** | `4,664.5 ms` | `934.0 ms` | `2,459.4 ms` | **`3,393.5 ms`** | **`-27.2%` (`1.38×`)** |
+| **32 tokens** | `7,887.5 ms` | `934.0 ms` | `3,935.4 ms` | **`4,869.4 ms`** | **`-38.3%` (`1.62×`)** |
+| **64 tokens** | `14,041.1 ms` | `934.0 ms` | `7,353.3 ms` | **`8,287.3 ms`** | **`-41.0%` (`1.69×`)** |
+| **128 tokens** | `26,384.3 ms` | `934.0 ms` | `13,035.8 ms` | **`13,969.8 ms`** | **`-47.0%` (`1.89×`)** |
+
+- **Marginal decode throughput**: `5.16 → 10.59 tok/s` (**`2.05×` faster per token**), breaking even at **`~9.4` generated tokens**.
+- **48-Task Public Suite E2E**: Overall **`-19.3%` (`1.24×`) faster E2E** (`2,519 ms → 2,033 ms`) even with 24 ultra-short `1–3` token QA tasks; on `RepoBench-P` (`avg 24.2` tok), `Diff-Halo E2E` scores **`60.91` (`103.4%` of Full FP16)** while running **`-34.1%` (`1.52×`) faster E2E** at **`4.86×` KV compression** (full report in [`docs/result_05.html`](docs/result_05.html)).
 
 ## License
 
