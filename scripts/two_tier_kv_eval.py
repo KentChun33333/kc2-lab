@@ -833,6 +833,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run 2: Two-Tier KV Compression + Loop-2 Benchmark")
     p.add_argument("--unit-test", action="store_true", help="Run fast CPU unit test and exit.")
     p.add_argument("--model-id", default="unsloth/Qwen3-4B-unsloth-bnb-4bit")
+    p.add_argument(
+        "--precision",
+        choices=["auto", "bf16", "fp16", "4bit"],
+        default="auto",
+        help="Model precision: auto (fp16 on CUDA, native bf16 on AMD ROCm) | bf16 | fp16 | 4bit",
+    )
     p.add_argument("--num-samples", type=int, default=24)
     p.add_argument("--num-distractors", type=int, default=56)
     p.add_argument("--prefill-chunk-size", type=int, default=1024)
@@ -859,20 +865,24 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    import device_runtime as rt
 
-    print(f"[run2] Loading model={args.model_id} ...", flush=True)
+    print(f"[run2] Loading model={args.model_id} (precision={args.precision}) ...", flush=True)
     t_load = time.perf_counter()
-    tokenizer = AutoTokenizer.from_pretrained(args.model_id)
-    model = AutoModelForCausalLM.from_pretrained(
+    model, tokenizer, runtime_meta = rt.load_causal_lm(
         args.model_id,
-        device_map="auto",
-        dtype=torch.float16,
+        precision=args.precision,
+        cuda_default="fp16",
+        rocm_default="bf16",
         attn_implementation="sdpa",
     )
     model.eval()
     device = next(model.parameters()).device
-    print(f"[run2] Loaded in {time.perf_counter() - t_load:.1f}s on {device}", flush=True)
+    print(
+        f"[run2] Loaded {runtime_meta['model_id_resolved']} ({runtime_meta['precision']}) "
+        f"in {time.perf_counter() - t_load:.1f}s on {device}",
+        flush=True,
+    )
 
     samples = build_benchmark(
         num_samples=args.num_samples,
@@ -1110,7 +1120,8 @@ def main(argv: list[str] | None = None) -> None:
 
     summary: dict[str, Any] = {
         "config": vars(args),
-        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+        "runtime": runtime_meta,
+        "gpu": runtime_meta["device_name"],
         "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if torch.cuda.is_available() else 0.0,
         "avg_ctx_tokens": round(sum(ctx_lens) / max(1, len(ctx_lens)), 1),
         "loop1_full_span_hit_rate": {

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Post-training script for Qwen3.8-27B on aimar00/OpenFrontier-10K.
 
-Designed to run on a remote Google Colab GPU (A100 40GB/80GB or H100) via
-google-colab-cli, or standalone on any CUDA Linux machine with Unsloth + TRL.
+Designed to run identically on Google Colab GPUs (CUDA + Unsloth 4-bit) or
+AMD Developer Cloud (ROCm MI300X 192GB + native BF16 Hugging Face/PEFT/TRL)
+by switching CLI parameters (`--backend`, `--precision`), while keeping the
+core training & Gated Loop-LoRA algorithm unchanged.
 
 Supports:
   - SFT on the default `train` split (~10K reasoning traces in `messages`)
@@ -22,6 +24,8 @@ import tarfile
 import time
 from pathlib import Path
 from typing import Any
+
+import device_runtime as rt
 
 DEFAULT_MODEL_ID = "unsloth/Qwen3.8-27B-unsloth-bnb-4bit"
 DEFAULT_DATASET_ID = "aimar00/OpenFrontier-10K"
@@ -51,6 +55,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--model-id",
         default=DEFAULT_MODEL_ID,
         help=f"Base model repo ID (default: {DEFAULT_MODEL_ID}).",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=["auto", "unsloth", "hf"],
+        default="auto",
+        help="Training backend: auto (unsloth on CUDA, hf on AMD ROCm) | unsloth | hf.",
+    )
+    parser.add_argument(
+        "--precision",
+        choices=["auto", "bf16", "fp16", "4bit"],
+        default="auto",
+        help="Model precision: auto (4bit on CUDA, native bf16 on AMD ROCm) | bf16 | fp16 | 4bit.",
+    )
+    parser.add_argument(
+        "--attn-impl",
+        choices=["sdpa", "eager"],
+        default="sdpa",
+        help="Attention implementation for HF backend (default: sdpa).",
+    )
+    parser.add_argument(
+        "--unit-test",
+        action="store_true",
+        help="Run fast local CPU smoke test of backend/config helpers and exit.",
     )
     parser.add_argument(
         "--adapter-path",
@@ -542,6 +569,7 @@ def build_sft_config_kwargs(
     args: argparse.Namespace,
     lr: float,
     use_bf16: bool,
+    optim: str = "adamw_8bit",
 ) -> dict[str, Any]:
     """Build version-compatible kwargs for TRL SFTConfig."""
     params = inspect.signature(config_cls.__init__).parameters
@@ -554,7 +582,7 @@ def build_sft_config_kwargs(
         "max_steps": args.max_steps,
         "learning_rate": lr,
         "lr_scheduler_type": "cosine",
-        "optim": "adamw_8bit",
+        "optim": optim,
         "weight_decay": 0.01,
         "fp16": not use_bf16,
         "bf16": use_bf16,
@@ -581,18 +609,8 @@ def pack_directory(source_dir: Path, archive_path: Path) -> Path:
 
 
 def print_gpu_info() -> bool:
-    import torch
-
-    if not torch.cuda.is_available():
-        raise RuntimeError("No CUDA GPU detected. Provision a Colab GPU runtime (e.g. A100 or L4).")
-    device_name = torch.cuda.get_device_name(0)
-    props = torch.cuda.get_device_properties(0)
-    vram_gb = props.total_memory / (1024**3)
-    major, minor = torch.cuda.get_device_capability(0)
-    # Require Ampere+ (SM >= 8.0) for native GPU bf16; PyTorch 2.14+ may report True via emulation on T4 (SM 7.5)
-    bf16_ok = (major >= 8) and torch.cuda.is_bf16_supported()
-    print(f"[gpu] device={device_name} sm={major}.{minor} vram={vram_gb:.1f}GB bf16={bf16_ok}", flush=True)
-    return bf16_ok
+    hw = rt.print_hardware_info(require_gpu=True)
+    return hw.bf16_supported
 
 
 def resolve_resume_checkpoint(output_dir: str, setting: str) -> str | None:
@@ -616,36 +634,86 @@ def resolve_resume_checkpoint(output_dir: str, setting: str) -> str | None:
     return str(ckpts[-1][1])
 
 
-def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any, Any, Any]:
+def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
     os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
-    from unsloth import FastModel
-
-    load_target = args.adapter_path if args.adapter_path else args.model_id
-    print(f"[model] loading {load_target} (4-bit QLoRA, max_seq_length={args.max_seq_length})", flush=True)
-    model, raw_tokenizer = FastModel.from_pretrained(
-        model_name=load_target,
-        max_seq_length=args.max_seq_length,
-        load_in_4bit=True,
-        load_in_8bit=False,
-        full_finetuning=False,
+    hw = rt.detect_hardware()
+    eff_backend = rt.resolve_backend(args.backend, hw=hw)
+    eff_precision = rt.resolve_precision(
+        args.precision, hw=hw, cuda_default="4bit", rocm_default="bf16"
     )
-    text_tokenizer = extract_text_tokenizer(raw_tokenizer)
-    if text_tokenizer.pad_token is None:
-        text_tokenizer.pad_token = text_tokenizer.eos_token
 
-    if not args.adapter_path:
-        model = FastModel.get_peft_model(
-            model,
-            r=args.lora_r,
-            target_modules=DEFAULT_TARGET_MODULES,
-            lora_alpha=args.lora_alpha,
-            lora_dropout=0,
-            bias="none",
-            use_gradient_checkpointing="unsloth",
-            random_state=args.seed,
-            use_rslora=False,
-            loftq_config=None,
+    if eff_backend == "unsloth":
+        from unsloth import FastModel
+
+        load_target = args.adapter_path if args.adapter_path else args.model_id
+        load_in_4bit = eff_precision == "4bit"
+        print(
+            f"[model] loading {load_target} (backend=unsloth, precision={eff_precision}, "
+            f"max_seq_length={args.max_seq_length})",
+            flush=True,
         )
+        model, raw_tokenizer = FastModel.from_pretrained(
+            model_name=load_target,
+            max_seq_length=args.max_seq_length,
+            load_in_4bit=load_in_4bit,
+            load_in_8bit=False,
+            full_finetuning=False,
+        )
+        text_tokenizer = extract_text_tokenizer(raw_tokenizer)
+        if text_tokenizer.pad_token is None:
+            text_tokenizer.pad_token = text_tokenizer.eos_token
+
+        if not args.adapter_path:
+            model = FastModel.get_peft_model(
+                model,
+                r=args.lora_r,
+                target_modules=DEFAULT_TARGET_MODULES,
+                lora_alpha=args.lora_alpha,
+                lora_dropout=0,
+                bias="none",
+                use_gradient_checkpointing="unsloth",
+                random_state=args.seed,
+                use_rslora=False,
+                loftq_config=None,
+            )
+        runtime_meta: dict[str, Any] = {
+            **hw.to_dict(),
+            "loader_backend": "unsloth",
+            "precision": eff_precision,
+            "model_id_requested": args.model_id,
+            "model_id_resolved": load_target,
+        }
+    else:
+        from peft import LoraConfig, PeftModel, get_peft_model
+
+        model, raw_tokenizer, runtime_meta = rt.load_causal_lm(
+            args.model_id,
+            precision=eff_precision,
+            cuda_default="4bit",
+            rocm_default="bf16",
+            attn_implementation=args.attn_impl,
+        )
+        runtime_meta["loader_backend"] = "hf"
+        text_tokenizer = extract_text_tokenizer(raw_tokenizer)
+        if text_tokenizer.pad_token is None:
+            text_tokenizer.pad_token = text_tokenizer.eos_token
+
+        model = rt.prepare_lora_base(
+            model, precision=eff_precision, use_gradient_checkpointing=True
+        )
+        if args.adapter_path:
+            model = PeftModel.from_pretrained(model, args.adapter_path, is_trainable=True)
+        else:
+            lora_cfg = LoraConfig(
+                r=args.lora_r,
+                lora_alpha=args.lora_alpha,
+                lora_dropout=0.0,
+                bias="none",
+                task_type="CAUSAL_LM",
+                target_modules=DEFAULT_TARGET_MODULES,
+            )
+            model = get_peft_model(model, lora_cfg)
+
     train_loops = parse_loop_choices(args.train_loops, args.num_loops)
     loop_wrapper = attach_gated_loop_lora(
         model,
@@ -655,7 +723,7 @@ def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any, Any, A
         train_loops=train_loops,
         seed=args.seed,
     )
-    return model, raw_tokenizer, text_tokenizer, loop_wrapper
+    return model, raw_tokenizer, text_tokenizer, loop_wrapper, runtime_meta
 
 
 def split_gate_optimizer_groups(optimizer: Any, gate_params: list[Any], gate_lr: float) -> Any:
@@ -685,6 +753,7 @@ def run_sft(
     text_tokenizer: Any,
     use_bf16: bool,
     loop_wrapper: Any = None,
+    runtime_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from datasets import load_dataset
     from transformers import TrainerCallback
@@ -730,7 +799,12 @@ def run_sft(
     print(f"[data] sample preview (first 300 chars):\n{ds[0]['text'][:300]}", flush=True)
 
     lr = args.lr if args.lr is not None else 2e-4
-    sft_config = SFTConfig(**build_sft_config_kwargs(SFTConfig, args, lr=lr, use_bf16=use_bf16))
+    loader_backend = (runtime_meta or {}).get("loader_backend", "unsloth")
+    eff_precision = (runtime_meta or {}).get("precision", "4bit")
+    optim_name = "adamw_8bit" if (loader_backend == "unsloth" and eff_precision == "4bit") else "adamw_torch"
+    sft_config = SFTConfig(
+        **build_sft_config_kwargs(SFTConfig, args, lr=lr, use_bf16=use_bf16, optim=optim_name)
+    )
 
     trainer_cls = SFTTrainer
     if loop_wrapper is not None and args.gate_lr > 0:
@@ -772,17 +846,29 @@ def run_sft(
         trainer.add_callback(GateTelemetryCallback())
 
     if args.responses_only:
-        try:
-            from unsloth.chat_templates import train_on_responses_only
+        if loader_backend == "unsloth":
+            try:
+                from unsloth.chat_templates import train_on_responses_only
 
-            trainer = train_on_responses_only(
-                trainer,
-                instruction_part="<|im_start|>user\n",
-                response_part="<|im_start|>assistant\n",
-            )
-            print("[sft] enabled train_on_responses_only (Qwen <|im_start|> markers)", flush=True)
-        except Exception as exc:
-            print(f"[warn] train_on_responses_only skipped: {exc}", flush=True)
+                trainer = train_on_responses_only(
+                    trainer,
+                    instruction_part="<|im_start|>user\n",
+                    response_part="<|im_start|>assistant\n",
+                )
+                print("[sft] enabled train_on_responses_only (Qwen <|im_start|> markers)", flush=True)
+            except Exception as exc:
+                print(f"[warn] train_on_responses_only skipped: {exc}", flush=True)
+        else:
+            try:
+                from trl import DataCollatorForCompletionOnlyLM  # type: ignore[attr-defined]
+
+                trainer.data_collator = DataCollatorForCompletionOnlyLM(
+                    response_template="<|im_start|>assistant\n",
+                    tokenizer=text_tokenizer,
+                )
+                print("[sft] enabled DataCollatorForCompletionOnlyLM (HF/ROCm responses-only)", flush=True)
+            except Exception as exc:
+                print(f"[warn] HF responses-only collator unavailable ({exc}); training on full text", flush=True)
 
     resume_ckpt = resolve_resume_checkpoint(args.output_dir, args.resume_from_checkpoint)
     if resume_ckpt:
@@ -834,12 +920,17 @@ def run_dpo(
     model: Any,
     text_tokenizer: Any,
     use_bf16: bool,
+    runtime_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from datasets import load_dataset
     from trl import DPOConfig, DPOTrainer
-    from unsloth import PatchDPOTrainer
 
-    PatchDPOTrainer()
+    loader_backend = (runtime_meta or {}).get("loader_backend", "unsloth")
+    eff_precision = (runtime_meta or {}).get("precision", "4bit")
+    if loader_backend == "unsloth":
+        from unsloth import PatchDPOTrainer
+
+        PatchDPOTrainer()
 
     if args.train_file:
         print(f"[data] loading pre-curated DPO file: {args.train_file}", flush=True)
@@ -875,7 +966,7 @@ def run_dpo(
         "max_steps": args.max_steps,
         "learning_rate": lr,
         "lr_scheduler_type": "cosine",
-        "optim": "adamw_8bit",
+        "optim": "adamw_8bit" if (loader_backend == "unsloth" and eff_precision == "4bit") else "adamw_torch",
         "fp16": not use_bf16,
         "bf16": use_bf16,
         "logging_steps": args.logging_steps,
@@ -922,6 +1013,7 @@ def save_and_export(
     text_tokenizer: Any,
     metrics: dict[str, Any],
     loop_wrapper: Any = None,
+    runtime_meta: dict[str, Any] | None = None,
 ) -> None:
     out_dir = Path(args.output_dir)
     adapter_dir = out_dir / "final_adapter"
@@ -960,6 +1052,7 @@ def save_and_export(
         "loop_rank": args.loop_rank if loop_wrapper is not None else 0,
         "gate_lr": args.gate_lr,
         "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "runtime": runtime_meta or {},
         "metrics": metrics,
     }
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
@@ -1007,26 +1100,45 @@ def maybe_unassign_colab(enabled: bool) -> None:
         print(f"[colab] auto-unassign unavailable: {exc}", flush=True)
 
 
+def run_unit_test() -> None:
+    rt.run_unit_test()
+    args = parse_args(["--backend", "hf", "--precision", "bf16", "--stage", "sft"])
+    assert args.backend == "hf" and args.precision == "bf16" and args.stage == "sft"
+    print("TRAIN_QWEN38_UNIT_TEST_PASSED")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.unit_test:
+        run_unit_test()
+        return 0
     t0 = time.monotonic()
     try:
         use_bf16 = print_gpu_info()
-        model, raw_tokenizer, text_tokenizer, loop_wrapper = load_model_and_tokenizer(args)
+        model, raw_tokenizer, text_tokenizer, loop_wrapper, runtime_meta = load_model_and_tokenizer(args)
+        if runtime_meta.get("precision") == "fp16":
+            use_bf16 = False
+        elif runtime_meta.get("precision") == "bf16":
+            use_bf16 = True
         trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         if args.stage == "sft":
-            metrics = run_sft(args, model, text_tokenizer, use_bf16, loop_wrapper=loop_wrapper)
+            metrics = run_sft(
+                args, model, text_tokenizer, use_bf16, loop_wrapper=loop_wrapper, runtime_meta=runtime_meta
+            )
         else:
-            metrics = run_dpo(args, model, text_tokenizer, use_bf16)
+            metrics = run_dpo(args, model, text_tokenizer, use_bf16, runtime_meta=runtime_meta)
         import torch
 
         metrics["trainable_params"] = trainable_params
         metrics["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / (1024**3), 2)
         metrics["elapsed_sec"] = round(time.monotonic() - t0, 1)
+        metrics["runtime"] = runtime_meta
         if loop_wrapper is not None:
             metrics["loop"] = loop_wrapper.gate_summary()
         print(f"[done] metrics={json.dumps(metrics)}", flush=True)
-        save_and_export(args, model, raw_tokenizer, text_tokenizer, metrics, loop_wrapper=loop_wrapper)
+        save_and_export(
+            args, model, raw_tokenizer, text_tokenizer, metrics, loop_wrapper=loop_wrapper, runtime_meta=runtime_meta
+        )
         return 0
     finally:
         maybe_unassign_colab(args.auto_unassign)

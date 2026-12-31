@@ -28,7 +28,8 @@ Standard long-context reasoning models hit a coupled **KV cache bandwidth wall**
 ```text
 kc2-lab/
 ├── configs/
-│   └── qwen38_openfrontier.env     # Single control panel for curation, QLoRA, Drive persistence
+│   ├── qwen38_openfrontier.env     # Colab CUDA control panel (QLoRA, Drive persistence)
+│   └── amd_mi300x.env              # AMD Developer Cloud MI300X 192GB HBM3 control panel (native BF16, ROCm)
 ├── docs/
 │   ├── EXPERIMENTS.md              # Verified Run 0 / Run 1 / Exp 02 metrics & gate dynamics
 │   ├── RESEARCH_PLAN.md            # Full experimental plan, recipes, WOW criteria & pivot rules
@@ -43,14 +44,18 @@ kc2-lab/
 │   ├── review_result_05.html       # Consolidated Exp 01-05 review, 128K KV VRAM scaling & 5-track research portfolio
 │   └── result_06.html              # Experiment Report 06 (OCC-4B Hybrid 3:1: 99.93% lossless @ 21.24x less KV than Qwen3-4B)
 ├── scripts/
+│   ├── device_runtime.py           # Unified CUDA/ROCm hardware detection, precision & LoRA loader abstraction
+│   ├── target_exec.sh              # Unified transport abstraction (`--target colab` via CLI | `--target amd` local/SSH)
 │   ├── prepare_dataset.py          # Local 0-GPU dataset curation, length filtering & .jsonl.gz packing
 │   ├── prepare_public_eval.py      # Local 0-GPU curator for LongBench (HotpotQA/MultiFieldQA/RepoBench-P) + BABILong-4K
-│   ├── train_qwen38_openfrontier.py# Unsloth FastModel + TRL SFT/DPO trainer (CUDA & ROCm ready)
+│   ├── train_qwen38_openfrontier.py# Dual-backend SFT/DPO trainer (`--backend unsloth|hf`, `--precision auto|bf16|4bit`)
+│   ├── train_eval_occ4b_m1.py      # Exp 07 joint OCC-4B + Gated Loop-LoRA + Pool-8x Two-Tier KV trainer/evaluator
 │   ├── two_tier_kv_eval.py         # Run 2 zero-shot Two-Tier KV (Pool-8x & K4V2) + Loop-2 benchmark
 │   ├── two_tier_kv_public_eval.py  # Public 4-benchmark evaluator (official QA F1, BABILong EM, Code EditSim)
 │   ├── two_tier_kv_e2e_bench.py    # M2 true end-to-end wall-clock benchmark (100% SDPA 2-token Q*K hook + early exit)
 │   ├── two_tier_kv_occ4b_eval.py   # Exp 06 cross-architecture Hybrid evaluator (occ-ai/OCC-4B, 3-token SDPA hook)
-│   └── run_on_colab.sh             # Local controller using Google's official google-colab-cli
+│   ├── run_on_colab.sh             # Unified post-training controller (`--target colab|amd`, `--config`)
+│   └── run_e2e_eval_suite.sh       # Unified Exp 07 E2E suite controller (`--target colab|amd`, checkpoint round-trip)
 ├── LICENSE                         # MIT
 └── README.md
 ```
@@ -75,15 +80,21 @@ uv tool install google-colab-cli
 
 ### Running on AMD Instinct MI300X (ROCm, 192GB HBM3)
 
-`scripts/train_qwen38_openfrontier.py` runs directly on ROCm Linux nodes with `pip install "unsloth[amd]"` (or standard PyTorch ROCm + TRL + PEFT). On 192GB HBM3, you can run full-length `8192`–`16384` context windows and BF16 LoRA/DPO without 4-bit bottlenecks:
+The exact same core algorithms run on **Google Colab (CUDA)** or **AMD Developer Cloud (ROCm MI300X)** by switching CLI flags (`--target colab|amd`, `--backend auto|unsloth|hf`, `--precision auto|bf16|fp16|4bit`). On ROCm, `scripts/device_runtime.py` automatically selects native **BF16** and pure PyTorch ROCm + `transformers` + `peft` + `trl` (zero `bitsandbytes` / `unsloth` / CUDA wheel dependencies):
 
 ```bash
-python3 scripts/train_qwen38_openfrontier.py \
-  --stage sft \
-  --model-id unsloth/Qwen3.8-27B \
-  --train-file artifacts/datasets/openfrontier_sft_1000.jsonl.gz \
-  --max-seq-length 8192 \
-  --output-dir outputs/mi300x_run0
+# Option A: Drive a remote AMD Developer Cloud MI300X VM from your workstation via SSH
+./scripts/run_on_colab.sh status --config configs/amd_mi300x.env --amd-host ubuntu@<MI300X_IP>
+./scripts/run_on_colab.sh start  --config configs/amd_mi300x.env --amd-host ubuntu@<MI300X_IP>
+./scripts/run_on_colab.sh smoke  --config configs/amd_mi300x.env --amd-host ubuntu@<MI300X_IP>
+./scripts/run_on_colab.sh train  --config configs/amd_mi300x.env --amd-host ubuntu@<MI300X_IP>
+
+# Option B: Run directly inside an AMD MI300X VM (omit --amd-host)
+./scripts/run_on_colab.sh train --config configs/amd_mi300x.env
+
+# Exp 07 E2E suite (same command for Colab vs. AMD — just change --target):
+./scripts/run_e2e_eval_suite.sh run --target colab --gpu T4 --arm m1_all --preset 120 --auto-stop
+./scripts/run_e2e_eval_suite.sh run --target amd --amd-host ubuntu@<MI300X_IP> --arm m1_all --preset 120
 ```
 
 

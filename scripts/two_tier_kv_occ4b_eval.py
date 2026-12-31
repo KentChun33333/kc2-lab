@@ -393,6 +393,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--unit-test", action="store_true")
     p.add_argument("--eval-file", default="/content/public_longctx_eval_48.jsonl.gz")
     p.add_argument("--model-id", default="occ-ai/OCC-4B")
+    p.add_argument(
+        "--precision",
+        choices=["auto", "bf16", "fp16", "4bit"],
+        default="auto",
+        help="Model precision: auto (4bit on CUDA, native bf16 on AMD ROCm) | bf16 | fp16 | 4bit",
+    )
     p.add_argument("--max-ctx-tokens", type=int, default=5600)
     p.add_argument("--prefill-chunk-size", type=int, default=512)
     p.add_argument("--sink-tokens", type=int, default=32)
@@ -414,7 +420,7 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
-    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+    import device_runtime as rt
 
     tasks = pub.load_tasks(Path(args.eval_file))
     if args.limit > 0:
@@ -422,17 +428,11 @@ def main(argv: list[str] | None = None) -> None:
     print(f"[occ4b] Loaded {len(tasks)} public tasks from {args.eval_file}", flush=True)
 
     t_load = time.perf_counter()
-    tokenizer = AutoTokenizer.from_pretrained(args.model_id)
-    bnb_cfg = BitsAndBytesConfig(
-        load_in_4bit=True,
-        bnb_4bit_quant_type="nf4",
-        bnb_4bit_compute_dtype=torch.float16,
-        bnb_4bit_use_double_quant=True,
-    )
-    model = AutoModelForCausalLM.from_pretrained(
+    model, tokenizer, runtime_meta = rt.load_causal_lm(
         args.model_id,
-        quantization_config=bnb_cfg,
-        device_map="auto",
+        precision=args.precision,
+        cuda_default="4bit",
+        rocm_default="bf16",
         attn_implementation="sdpa",
     )
     model.eval()
@@ -681,7 +681,8 @@ def main(argv: list[str] | None = None) -> None:
 
     summary = {
         "config": vars(args),
-        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+        "runtime": runtime_meta,
+        "gpu": runtime_meta["device_name"],
         "full_attn_layers": full_indices,
         "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if torch.cuda.is_available() else 0.0,
         "overall": _agg(records),

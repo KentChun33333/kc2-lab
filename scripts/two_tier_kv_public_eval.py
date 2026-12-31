@@ -142,6 +142,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--unit-test", action="store_true")
     p.add_argument("--eval-file", default="/content/public_longctx_eval_48.jsonl.gz")
     p.add_argument("--model-id", default="unsloth/Qwen3-4B-unsloth-bnb-4bit")
+    p.add_argument(
+        "--precision",
+        choices=["auto", "bf16", "fp16", "4bit"],
+        default="auto",
+        help="Model precision: auto (fp16 on CUDA, native bf16 on AMD ROCm) | bf16 | fp16 | 4bit",
+    )
     p.add_argument("--max-ctx-tokens", type=int, default=5600, help="Safe token ceiling for T4 14.6 GB VRAM.")
     p.add_argument("--prefill-chunk-size", type=int, default=1024)
     p.add_argument("--sink-tokens", type=int, default=32)
@@ -167,22 +173,26 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    import device_runtime as rt
 
     tasks = load_tasks(Path(args.eval_file))
     print(f"[pub-eval] Loaded {len(tasks)} public tasks from {args.eval_file}", flush=True)
 
     t0 = time.perf_counter()
-    tokenizer = AutoTokenizer.from_pretrained(args.model_id)
-    model = AutoModelForCausalLM.from_pretrained(
+    model, tokenizer, runtime_meta = rt.load_causal_lm(
         args.model_id,
-        device_map="auto",
-        dtype=torch.float16,
+        precision=args.precision,
+        cuda_default="fp16",
+        rocm_default="bf16",
         attn_implementation="sdpa",
     )
     model.eval()
     device = next(model.parameters()).device
-    print(f"[pub-eval] Loaded {args.model_id} in {time.perf_counter() - t0:.1f}s on {device}", flush=True)
+    print(
+        f"[pub-eval] Loaded {runtime_meta['model_id_resolved']} ({runtime_meta['precision']}) "
+        f"in {time.perf_counter() - t0:.1f}s on {device}",
+        flush=True,
+    )
 
     methods = [
         "full_fp16",
@@ -332,7 +342,8 @@ def main(argv: list[str] | None = None) -> None:
 
     summary = {
         "config": vars(args),
-        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+        "runtime": runtime_meta,
+        "gpu": runtime_meta["device_name"],
         "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if torch.cuda.is_available() else 0.0,
         "overall": _agg(records),
         "by_suite": {st: _agg([r for r in records if r["suite"] == st]) for st in suites},
