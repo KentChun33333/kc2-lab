@@ -56,7 +56,8 @@ kc2-lab/
 │   ├── two_tier_kv_occ4b_eval.py   # Exp 06 cross-architecture Hybrid evaluator (occ-ai/OCC-4B, 3-token SDPA hook)
 │   ├── run_on_colab.sh             # Unified post-training controller (`--target colab|amd`, `--config`)
 │   └── run_e2e_eval_suite.sh       # Unified Exp 07 E2E suite controller (`--target colab|amd`, checkpoint round-trip)
-├── LICENSE                         # MIT
+├── LICENSE                         # AGPL-3.0 for code
+├── LICENSE-MIT                     # MIT for documentation
 └── README.md
 ```
 
@@ -209,4 +210,7 @@ Applied `Pool-8× Two-Tier KV + Loop-2` with our upgraded **3-Token SDPA Hook (`
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+Code in this release is licensed under [GNU AGPL v3.0 only](LICENSE).
+Project documentation and written experiment reports are licensed under the [MIT License](LICENSE-MIT).
+Earlier releases remain available under the MIT terms under which they were published.
+Third-party models and datasets are subject to their own license terms.
