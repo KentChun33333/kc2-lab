@@ -94,10 +94,34 @@ The exact same core algorithms run on **Google Colab (CUDA)** or **AMD Developer
 ./scripts/run_on_colab.sh train --config configs/amd_mi300x.env
 
 # Exp 07 E2E suite (same command for Colab vs. AMD — just change --target):
-./scripts/run_e2e_eval_suite.sh run --target colab --gpu T4 --arm m1_all --preset 120 --auto-stop
-./scripts/run_e2e_eval_suite.sh run --target amd --amd-host ubuntu@<MI300X_IP> --arm m1_all --preset 120
+./scripts/run_e2e_eval_suite.sh run --target colab --gpu T4 --arm m1_loop_only --eval-also-t1 --preset 120 --auto-stop
+./scripts/run_e2e_eval_suite.sh run --target amd --amd-host ubuntu@<MI300X_IP> --arm m1_loop_only --eval-also-t1 --preset 120
 ```
 
+
+### Exp 07 · Four-layer recurrent LoRA
+
+[Agent handoff and regression checks](docs/EXP07_HANDOFF.md) covers the coordinated files, cache and routing defaults, dataset compatibility, and remaining GPU validation.
+
+Run the local checks with Python, PyTorch, PEFT and a Transformers build supporting Qwen3.5.
+The following commands run the CPU regression suite and preview the matched GPU jobs.
+
+```bash
+bash scripts/run_e2e_eval_suite.sh check
+bash scripts/run_e2e_eval_suite.sh run --arm ref_loop_only --lora-r 8 --preset 120 --dry-run
+bash scripts/run_e2e_eval_suite.sh run --arm m1_loop_only --lora-r 8 --preset 120 --eval-also-t1 --dry-run
+```
+
+The default M1 arm reuses L16–19 adapters across passes with two scalar gates and no extra low-rank branch. Each pass has separate KV and linear states by default. Each layer contributes its mean routing score across passes. Use `--loop-cache shared --route-reduce sum` for a shared-history ablation. The independent cache increases memory use. Compare `avg_active_kv_slots` across depths as well as within-depth compression ratios. Slot counts exclude linear states and resident copies.
+
+Pass each result explicitly to the analyzer. A single reference JSON containing both methods can fill both reference slots.
+
+```bash
+python3 scripts/analyze_exp07_matrix.py --eval-dataset artifacts/datasets/public_longctx_eval_120.jsonl.gz \
+  --ref-full "$REF_JSON" --ref-pool "$REF_JSON" --m1-t2 "$M1_JSON"
+```
+
+The analyzer reads `eval_t1` from the M1 file. Use `--allow-legacy` only for historical results whose contents you have verified independently. Older files lack fingerprints. The final pack builder rejects undersized suites after length filtering. For earlier packs inspect `by_truncation` and per-task token counts before comparing scores.
 
 ## Experiment Log (Reproducible Runs)
 

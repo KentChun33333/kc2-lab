@@ -60,13 +60,39 @@ def get_full_attn_indices(model: Any) -> list[int]:
     return [i for i, layer in enumerate(layers) if hasattr(layer, "self_attn")]
 
 
+def _kv_streams(cache: Any, full_indices: list[int]) -> list[tuple[int, int]]:
+    """Stable (pass, layer) order shared by extraction, pooling, routing and splicing."""
+    streams = [(0, li) for li in full_indices]
+    for depth, states in enumerate(getattr(cache, "_kc2_passes", []), 1):
+        streams.extend((depth, li) for li in full_indices if li in states)
+    return streams
+
+
 def extract_hybrid_full_kv(cache: Any, full_indices: list[int]) -> list[tuple[torch.Tensor, torch.Tensor]]:
-    """Extract [(K, V), ...] ONLY for the full-attention DynamicLayer entries."""
-    out: list[tuple[torch.Tensor, torch.Tensor]] = []
-    for li in full_indices:
-        layer_cache = cache.layers[li]
-        out.append((layer_cache.keys, layer_cache.values))
+    out = []
+    for depth, li in _kv_streams(cache, full_indices):
+        layer = cache.layers[li] if not depth else cache._kc2_passes[depth - 1][li]
+        out.append((layer.keys, layer.values))
     return out
+
+
+def clone_cache_layer(orig: Any) -> Any:
+    """Isolate tensors AND mutable state containers (e.g. lists of conv states)."""
+    def fork(value: Any) -> Any:
+        if torch.is_tensor(value):
+            return value.clone()
+        if isinstance(value, list):
+            return [fork(v) for v in value]
+        if isinstance(value, dict):
+            return {k: fork(v) for k, v in value.items()}
+        if isinstance(value, tuple):
+            return tuple(fork(v) for v in value)
+        return value
+
+    layer = copy.copy(orig)
+    for name, value in vars(orig).items():
+        setattr(layer, name, fork(value))
+    return layer
 
 
 def clone_hybrid_cache(
@@ -75,35 +101,43 @@ def clone_hybrid_cache(
     full_kv_override: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
     max_layer_exclusive: int | None = None,
 ) -> Any:
-    """Fast clone of a hybrid transformers 5.x DynamicCache (24 Linear + 8 Full layers).
-
-    Deep-clones all tensor states on LinearAttentionLayers and swaps in `full_kv_override`
-    on the 8 full-attention DynamicLayers without mutating `base_cache`.
-    """
+    """Fork a request for routing or decoding without mutating any prefill state."""
     new_cache = copy.copy(base_cache)
-    new_layers = []
-    override_map = (
-        {li: kv for li, kv in zip(full_indices, full_kv_override)}
-        if full_kv_override is not None
-        else {}
-    )
-    limit = len(base_cache.layers) if max_layer_exclusive is None else min(len(base_cache.layers), max_layer_exclusive)
+    streams = _kv_streams(base_cache, full_indices)
+    if full_kv_override is not None and len(full_kv_override) != len(streams):
+        raise ValueError("KV overrides must cover every layer and recurrent pass")
+    overrides = dict(zip(streams, full_kv_override or []))
 
-    for li, orig_layer in enumerate(base_cache.layers):
-        lc = copy.copy(orig_layer)
-        if li < limit:
-            if li in override_map:
-                k_new, v_new = override_map[li]
-                lc.keys = k_new.clone()
-                lc.values = v_new.clone()
-            else:
-                for attr, val in list(orig_layer.__dict__.items()):
-                    if torch.is_tensor(val):
-                        setattr(lc, attr, val.clone())
-        new_layers.append(lc)
+    def clone(orig: Any, depth: int, li: int) -> Any:
+        layer = copy.copy(orig)
+        if max_layer_exclusive is not None and li >= max_layer_exclusive:
+            return layer  # early exit guarantees no writes beyond this point
+        if (depth, li) in overrides:
+            k, v = overrides[depth, li]
+            layer.keys, layer.values = k.clone(), v.clone()
+        else:
+            return clone_cache_layer(orig)
+        return layer
 
-    new_cache.layers = new_layers
+    new_cache.layers = [clone(layer, 0, li) for li, layer in enumerate(base_cache.layers)]
+    if hasattr(base_cache, "_kc2_passes"):
+        new_cache._kc2_passes = [
+            {li: clone(layer, depth, li) for li, layer in states.items()}
+            for depth, states in enumerate(base_cache._kc2_passes, 1)
+        ]
     return new_cache
+
+
+def reduce_pass_scores(scores: list[torch.Tensor], mode: str) -> torch.Tensor:
+    if mode == "first":
+        return scores[0]
+    if mode == "last":
+        return scores[-1]
+    if mode == "mean":
+        return torch.stack(scores).mean(0)
+    if mode == "sum":
+        return torch.stack(scores).sum(0)
+    raise ValueError(f"Unknown route reduction: {mode}")
 
 
 def compute_3tok_block_mass(
@@ -190,6 +224,7 @@ def run_hybrid_loop1_route(
     query_ids: torch.Tensor,
     n_ctx_orig: int,
     top_heads: int = 4,
+    route_reduce: str = "mean",
 ) -> tuple[list[float], list[float], float]:
     """Zero-generation, 100%-SDPA Loop-1 router across the middle-upper full-attention layers.
 
@@ -208,7 +243,10 @@ def run_hybrid_loop1_route(
     else:
         routed_full = full_indices
     last_routed_layer = routed_full[-1]
-    full_pos_map = {li: idx for idx, li in enumerate(full_indices)}
+    layer_keys = {li: [] for li in full_indices}
+    for (_, li), (k, _) in zip(_kv_streams(base_cache, full_indices), pool_t1_kv):
+        layer_keys[li].append(k)
+    votes = {li: [] for li in routed_full}
 
     num_blocks = len(slot_ranges)
     scores_van = torch.zeros(num_blocks, dtype=torch.float32)
@@ -216,7 +254,7 @@ def run_hybrid_loop1_route(
     handles = []
 
     def _make_pre_hook(layer_idx: int):
-        k_coarse = pool_t1_kv[full_pos_map[layer_idx]][0]
+        keys = layer_keys[layer_idx]
 
         def _pre_hook(module: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
             hidden_states = kwargs.get("hidden_states", args[0] if args else None)
@@ -236,6 +274,7 @@ def run_hybrid_loop1_route(
             sin3 = sin[:, idx3, :]
 
             # Qwen3_5Attention projects [query_states, gate] with head_dim * 2
+            k_coarse = keys[len(votes[layer_idx])] if len(keys) > 1 else keys[0]
             head_dim = getattr(module, "head_dim", k_coarse.shape[-1])
             q_proj_out = module.q_proj(h3)
             if getattr(module.config, "attn_output_gate", False) or q_proj_out.shape[-1] == 2 * module.config.num_attention_heads * head_dim:
@@ -248,8 +287,7 @@ def run_hybrid_loop1_route(
 
             scaling = float(getattr(module, "scaling", head_dim ** -0.5))
             sc_v, sc_d = compute_3tok_block_mass(q_3, k_coarse, scaling, slot_ranges, top_heads=top_heads)
-            scores_van.add_(sc_v)
-            scores_diff.add_(sc_d)
+            votes[layer_idx].append((sc_v, sc_d))
 
         return _pre_hook
 
@@ -289,6 +327,11 @@ def run_hybrid_loop1_route(
 
     if torch.cuda.is_available():
         torch.cuda.synchronize()
+    for li, pairs in votes.items():
+        if not pairs or (len(layer_keys[li]) > 1 and len(pairs) != len(layer_keys[li])):
+            raise RuntimeError(f"Incomplete routing votes at layer {li}")
+        scores_van.add_(reduce_pass_scores([v for v, _ in pairs], route_reduce))
+        scores_diff.add_(reduce_pass_scores([d for _, d in pairs], route_reduce))
     route_ms = (time.perf_counter() - t0) * 1000.0
     return scores_van.tolist(), scores_diff.tolist(), route_ms
 

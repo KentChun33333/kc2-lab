@@ -1,0 +1,789 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="實驗報告 07-Beta v2（同儕審計修訂版）：完整收錄 5 項 P0/研究設計修正（Exp 01-02 interp 公式還原、Checkpoint .tar.gz 持久化＋eval-saved、必測 Ref_T1 Full 與 M1 T=1、A×B 交互項 I 與 Bootstrap 95% CI、200 題獨立終考資料集），作為下一輪 GPU 開跑前定稿藍圖。">
+<title>實驗報告 07-Beta v2｜同儕審計修訂與 48/120/200 端到端執行藍圖</title>
+<style>
+:root{
+  --paper:#f2f7f4;
+  --paper-soft:#f8fbf9;
+  --surface:#ffffff;
+  --surface-alt:#edf5f0;
+  --ink:#13221b;
+  --ink-soft:#2d4238;
+  --muted:#51695d;
+  --line:#cde0d5;
+  --line-strong:#8fb3a1;
+  --jade:#187352;
+  --jade-deep:#0f543b;
+  --jade-soft:#e1f3ea;
+  --jade-border:#96cdb5;
+  --teal:#1f6f78;
+  --teal-soft:#e4f3f5;
+  --teal-border:#9cccd2;
+  --amber:#96690a;
+  --amber-soft:#fcf5e1;
+  --amber-border:#e2ca8a;
+  --slate:#34578a;
+  --slate-soft:#eaf1fb;
+  --slate-border:#aec6ea;
+  --rose:#9a3442;
+  --rose-soft:#fdf0f1;
+  --rose-border:#e5b2b9;
+  --mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;
+  --serif:"Songti TC","Noto Serif TC",Georgia,"Times New Roman",serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{
+  margin:0;color:var(--ink);background-color:var(--paper);
+  background-image:
+    linear-gradient(90deg, rgba(205,224,213,.45) 1px, transparent 1px),
+    linear-gradient(rgba(205,224,213,.45) 1px, transparent 1px);
+  background-size:28px 28px;
+  font:15.5px/1.78 var(--sans);
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,h4,p{margin:0}
+h2,h3{line-height:1.35;letter-spacing:-.02em}
+h2{font-size:clamp(22px,3vw,29px)}
+h3{font-size:17px}
+p{max-width:78ch}
+a{color:var(--jade-deep);text-underline-offset:4px}
+code{
+  font-family:var(--mono);font-size:.87em;
+  background:var(--surface-alt);border:1px solid var(--line);
+  border-radius:5px;padding:1px 6px;color:var(--jade-deep);
+}
+pre{
+  margin:10px 0 0;padding:14px 16px;border-radius:10px;
+  background:#15251e;color:#d9eee3;overflow-x:auto;
+  font:13px/1.62 var(--mono);border:1px solid #294538;
+}
+pre code{background:none;border:none;color:inherit;padding:0;font-size:inherit}
+button{
+  font:inherit;font-size:13.5px;font-weight:600;color:var(--ink);background:#fff;
+  border:1.5px solid var(--line-strong);border-radius:8px;padding:6px 13px;
+  cursor:pointer;transition:background .15s,border-color .15s,color .15s;
+}
+button:hover{border-color:var(--jade);color:var(--jade-deep)}
+button.active{background:var(--ink);color:#fff;border-color:var(--ink)}
+.wrap{width:min(1140px,92%);margin:auto}
+
+.topbar{
+  position:sticky;top:0;z-index:20;
+  background:rgba(242,247,244,.94);backdrop-filter:blur(8px);
+  border-bottom:1px solid var(--line);
+}
+.topbar-inner{display:flex;align-items:center;gap:14px;min-height:66px;flex-wrap:wrap;padding:8px 0}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);font-weight:750;font-size:15.5px}
+.brand-mark{
+  width:34px;height:34px;border-radius:9px;background:var(--ink);color:#8fe3be;
+  display:grid;place-items:center;font:700 12px var(--mono);
+}
+nav{display:flex;gap:11px;margin-left:auto;font-size:13.5px;font-weight:600;flex-wrap:wrap;align-items:center}
+nav a{text-decoration:none;color:var(--ink-soft)}
+nav a:hover{color:var(--jade-deep);text-decoration:underline}
+.pill-link{
+  padding:5px 11px;border-radius:8px;background:var(--jade-soft);
+  border:1px solid var(--jade-border);color:var(--jade-deep);text-decoration:none;font-weight:700;
+}
+.pill-link:hover{background:var(--ink);color:#fff;border-color:var(--ink);text-decoration:none}
+
+.hero{padding:40px 0 24px}
+.eyebrow{
+  display:inline-flex;align-items:center;gap:10px;
+  font:600 12px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--jade-deep);
+}
+.eyebrow:before{content:"";width:24px;border-top:2px solid var(--jade)}
+h1{
+  font-family:var(--serif);font-size:clamp(28px,4.2vw,44px);
+  line-height:1.18;letter-spacing:-.03em;margin:14px 0 14px;
+}
+h1 em{
+  font-style:normal;color:var(--jade-deep);
+  background:linear-gradient(transparent 62%, rgba(150,205,181,.55) 62%);
+  padding:0 4px;
+}
+.hero-lead{font-size:clamp(15px,1.45vw,16.8px);color:var(--ink-soft);max-width:82ch}
+
+.kpi-grid{margin-top:22px;display:grid;grid-template-columns:repeat(auto-fit,minmax(225px,1fr));gap:14px}
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.kpi.highlight{background:var(--jade-soft);border-color:var(--jade-border)}
+.kpi.pending{background:var(--amber-soft);border-color:var(--amber-border)}
+.kpi .label{font:600 11.5px/1.2 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.kpi .num{font:800 25px/1.18 var(--mono);color:var(--ink);margin:6px 0 4px}
+.kpi.highlight .num{color:var(--jade-deep)}
+.kpi.pending .num{color:var(--amber)}
+.kpi .sub{font-size:13px;color:var(--ink-soft);line-height:1.48}
+
+section{padding:24px 0}
+.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:15px;flex-wrap:wrap}
+.sec-tag{font:700 12px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--jade)}
+.panel{
+  background:var(--surface);border:1px solid var(--line);border-radius:14px;
+  padding:22px 24px;box-shadow:0 2px 10px rgba(19,34,27,.03);
+}
+.panel + .panel{margin-top:16px}
+.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+.grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.mini-card{
+  background:var(--paper-soft);border:1px solid var(--line);border-radius:11px;
+  padding:15px 17px;
+}
+.mini-card h4{font-size:15px;margin-bottom:6px;color:var(--ink)}
+.mini-card p{font-size:13.6px;color:var(--ink-soft);line-height:1.58}
+
+.badge{
+  display:inline-block;padding:2px 9px;border-radius:999px;
+  font:700 11.5px/1.45 var(--mono);vertical-align:middle;
+}
+.b-jade{background:var(--jade-soft);color:var(--jade-deep);border:1px solid var(--jade-border)}
+.b-teal{background:var(--teal-soft);color:var(--teal);border:1px solid var(--teal-border)}
+.b-amber{background:var(--amber-soft);color:var(--amber);border:1px solid var(--amber-border)}
+.b-rose{background:var(--rose-soft);color:var(--rose);border:1px solid var(--rose-border)}
+.b-slate{background:var(--slate-soft);color:var(--slate);border:1px solid var(--slate-border)}
+
+.callout{
+  margin-top:14px;padding:14px 18px;border-radius:11px;
+  border-left:4px solid var(--jade);background:var(--jade-soft);color:var(--ink);
+  font-size:14.2px;
+}
+.callout.warn{border-left-color:var(--amber);background:var(--amber-soft)}
+.callout.teal{border-left-color:var(--teal);background:var(--teal-soft)}
+.callout.slate{border-left-color:var(--slate);background:var(--slate-soft)}
+
+table{width:100%;border-collapse:collapse;font-size:13.6px}
+th,td{padding:10px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+th{font:700 11.8px/1.3 var(--mono);text-transform:uppercase;color:var(--muted);background:var(--paper-soft)}
+td.num,th.num{text-align:right;font-family:var(--mono)}
+tr.best-row{background:var(--jade-soft);font-weight:650}
+tr.ceiling-row{background:var(--slate-soft)}
+tr.ref-row{background:var(--amber-soft)}
+.table-wrap{overflow-x:auto}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+.svg-box{width:100%;overflow-x:auto;background:var(--paper-soft);border:1px solid var(--line);border-radius:11px;padding:14px}
+.stage-info{
+  margin-top:10px;padding:11px 14px;border-radius:9px;
+  background:var(--surface);border:1px solid var(--line);
+  display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
+  font-size:13.8px;color:var(--ink-soft);
+}
+.matrix-grid{
+  display:grid;grid-template-columns:165px 1fr 1fr;gap:10px;margin-top:12px;
+}
+.mx-cell{
+  border:1px solid var(--line);border-radius:10px;padding:13px 15px;background:var(--paper-soft);
+  font-size:13.5px;line-height:1.5;
+}
+.mx-head{background:var(--surface-alt);font:700 12.5px var(--mono);color:var(--ink);display:flex;align-items:center}
+.mx-done{background:var(--jade-soft);border-color:var(--jade-border)}
+.mx-next{background:var(--amber-soft);border-color:var(--amber-border)}
+@media (max-width:720px){.matrix-grid{grid-template-columns:1fr}}
+
+.cmd-box{position:relative}
+.copy-btn{
+  position:absolute;top:10px;right:10px;padding:4px 10px;font-size:12px;
+  background:#223a2f;color:#d9eee3;border-color:#3a5e4d;
+}
+.copy-btn:hover{background:var(--jade);color:#fff;border-color:var(--jade)}
+
+footer{
+  margin-top:34px;padding:24px 0 42px;border-top:1px solid var(--line);
+  font-size:13.5px;color:var(--muted);
+}
+.foot-inner{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap}
+@media print{.topbar{display:none}body{background:#fff}.panel{break-inside:avoid}}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#">
+      <span class="brand-mark">7-2</span>
+      <span>實驗報告 07-Beta v2｜同儕審計定稿與執行藍圖</span>
+    </a>
+    <nav>
+      <a href="#audit">5 項審計修訂</a>
+      <a href="#pillar-b">Pillar B 方塊圖</a>
+      <a href="#phase12">120 題與 95% CI</a>
+      <a href="#plan">P0→P2 執行順序</a>
+      <a class="pill-link" href="feedback_result_7-1.html">← v7-1</a>
+      <a class="pill-link" href="result_06.html">報告 06</a>
+      <a class="pill-link" href="research_plan.html">研究藍圖</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- HERO -->
+  <section class="hero">
+    <span class="eyebrow">EXPERIMENT REPORT 07-BETA v2 · POST-AUDIT FINALIZED PROTOCOL · OCC-4B (HYBRID 3:1)</span>
+    <h1>同儕審計 <em>5/5 全數落地修補</em>：<br>以完整 <em>2×2＋T=1 矩陣</em> 與 <em>200 題獨立終考</em> 迎戰下一輪 GPU</h1>
+    <p class="hero-lead">
+      本文件為 [<code>feedback_result_7-1.html</code>] 的<strong>審計定稿版（v7-2）</strong>。在正式投入下一輪 GPU 前，針對同儕審查指出的 <strong>3 項 P0 實驗設計缺口</strong> 與 <strong>2 項隱藏研究風險</strong>，我們已完成逐項獨立覆核並全數落地修補：還原 Exp 01–02 原版 <strong><code>interp</code> 插值公式</strong>、補通 <strong>Checkpoint <code>.tar.gz</code> 本地下載與 <code>eval-saved</code></strong>、將 <strong><code>Ref_T1 Full KV</code> 與 <code>M1_all T=1</code> 改列必測</strong> 以計算 <strong><code>A × B</code> 抗壓縮交互項 <code>I</code></strong>、建立 <strong><code>sampled_data_audit</code> 實抽 160 筆稽核</strong>，並於本地 0 CU 建出與 train / 48 / 120 <strong>嚴格 0 重疊的 200 題獨立 Final Test Set</strong>。
+    </p>
+
+    <div class="kpi-grid">
+      <div class="kpi highlight">
+        <div class="label">審計問題落地率</div>
+        <div class="num">5 / 5 已修補</div>
+        <div class="sub">全數通過 <code>py_compile</code>、<code>bash -n</code>、<code>interp+additive</code> 單元測試、0 洩漏斷言與 <code>--dry-run</code>（0 CU）。</div>
+      </div>
+      <div class="kpi highlight">
+        <div class="label">三層評測包定位</div>
+        <div class="num">48 / 120 / 200</div>
+        <div class="sub"><strong>48</strong>＝Dev Set、<strong>120</strong>＝Historical（15/48 同題）、<strong>200</strong>＝全新獨立終考（與前兩套及訓練集皆 <strong>0 重疊</strong>）。</div>
+      </div>
+      <div class="kpi">
+        <div class="label">關鍵統計基線（120 題）</div>
+        <div class="num">93.3% / -12.52*</div>
+        <div class="sub">Base+B <code>51.41</code> vs Full <code>55.12</code>（95% CI <code>[-7.89, +0.26]</code>）；RepoBench 壓縮損失 <code>-12.52</code> <strong>顯著</strong>（<code>[-24.13, -2.16]</code>），OCC 延遲 <code>+11.04%</code>。</div>
+      </div>
+      <div class="kpi pending">
+        <div class="label">核心檢定指標</div>
+        <div class="num">I &gt; 0 ?</div>
+        <div class="sub"><code>I = (M1_Pool−M1_Full) − (Ref_Pool−Ref_Full)</code>，由 <code>analyze_exp07_matrix.py</code> 自動配對 10,000 次分層 Bootstrap。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 0: PEER-REVIEW AUDIT CHANGELOG (v7-1 -> v7-2) -->
+  <section id="audit">
+    <div class="sec-head">
+      <div>
+        <div class="sec-tag">00 · PEER-REVIEW RESOLUTION LOG (v7-1 → v7-2)</div>
+        <h2>同儕審計 5 項問題逐條覆核與代碼修補總帳</h2>
+      </div>
+      <span class="badge b-jade">全部已落碼並通過本地驗證</span>
+    </div>
+
+    <div class="panel">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>優先級</th>
+              <th>v7-1 原缺口（審查抓錯）</th>
+              <th>獨立覆核結果</th>
+              <th>v7-2 已落地修補與對應檔案</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="best-row">
+              <td><span class="badge b-rose">P0 · 數學</span></td>
+              <td><strong>Loop 更新公式漂移：</strong>Exp 07 誤寫成加法殘差 <code>h + α·F(h+βh_in)</code>，與 Exp 01–02 插值式 <code>h + α(F(h+βh_in)+δ−h)</code> 不一致。</td>
+              <td>100% 屬實；範數膨脹很可能是 Phase 3 <code>tanh(α)=-0.0094</code> 微負主因。</td>
+              <td><code>train_eval_occ4b_m1.py</code> 預設還原 <strong><code>--loop-formula interp</code></strong>（含 <code>1/√r</code> 縮放與 <code>loop_in</code> 低秩輸入），保留 <code>additive</code> 作消融並寫入 <code>meta.json</code>。</td>
+            </tr>
+            <tr class="best-row">
+              <td><span class="badge b-rose">P0 · 工程</span></td>
+              <td><strong>Checkpoint 流程斷鏈：</strong><code>run_e2e_eval_suite.sh</code> 只下載 JSON 就 <code>colab stop</code>，權重遺失且未接通 <code>eval_saved</code>。</td>
+              <td>100% 屬實；會導致 Step 3 無法零重訓複用權重。</td>
+              <td><code>run_e2e_eval_suite.sh</code> 關機前自動打包下載 <code>checkpoints/ckpt_*.tar.gz</code>，新增 <strong><code>eval-saved</code></strong> 子指令與 <code>--eval-also-t1</code> 旗標。</td>
+            </tr>
+            <tr class="best-row">
+              <td><span class="badge b-rose">P0 · 實驗</span></td>
+              <td><strong>2×2 矩陣缺必測控制組：</strong><code>Ref_T1 Full KV</code> 列為選配，且未列同一 Checkpoint 的 <code>M1_all T=1</code>。</td>
+              <td>100% 屬實；缺少 <code>Ref_Full</code> 即無法隔離遺忘量與計算交互項 <code>I</code>。</td>
+              <td>兩組改列 <strong>必測（P0 / P1）</strong>；新建 <strong><code>analyze_exp07_matrix.py</code></strong> 自動計算完整 2×2+T=1 矩陣、<code>I</code> 與 10,000 次分層 Bootstrap 95% CI。</td>
+            </tr>
+            <tr class="best-row">
+              <td><span class="badge b-rose">P0 · 資料</span></td>
+              <td><strong>48 與 120 題非獨立評測集：</strong>48 題中有 <code>15/48 (31.25%)</code> 精確 Context+Question 存在於 120 題，升級策略會造成選擇偏差。</td>
+              <td>100% 屬實（修正先前 <code>context[:120]</code> 題頭誤判）。</td>
+              <td>重定位為 <strong>Dev (48)</strong> / <strong>Historical (120)</strong>；新建 <code>prepare_independent_test.py</code> 產出 <strong><code>public_longctx_final_test_200.jsonl.gz</code></strong>（50/基準，與 train/48/120 皆 <strong>0 重疊</strong>），並接通 <code>--preset 200</code>。</td>
+            </tr>
+            <tr class="best-row">
+              <td><span class="badge b-amber">研究 · 審計</span></td>
+              <td><strong>820 筆訓練池實際僅抽 160 筆：</strong><code>40×4=160</code> 筆，不應只用全池比例解釋漂移。</td>
+              <td>重建 <code>seed=3407</code> 實抽 160 筆：Hotpot <code>52</code>、LongAlign <code>47</code>（<code>46/47</code> 截斷）、OpenFrontier/Riemann <code>61</code>。</td>
+              <td><code>train_eval_occ4b_m1.py</code> 內建 <strong><code>sampled_data_audit</code></strong>，每次訓練自動寫入實抽來源、截斷數、有效 supervision tokens 與答案長度分佈。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 1: PILLAR B INTERACTIVE BLOCK DIAGRAM -->
+  <section id="pillar-b">
+    <div class="sec-head">
+      <div>
+        <div class="sec-tag">01 · ARCHITECTURE REFERENCE · PILLAR B vs PILLAR A vs MTP</div>
+        <h2>Pillar B 四階段資料流方塊圖（<code>OCC-4B</code> Hybrid 3:1 · 免訓練）</h2>
+      </div>
+      <span class="badge b-teal">點選階段高亮資料流</span>
+    </div>
+
+    <div class="panel">
+      <div class="controls" id="stageControls">
+        <button class="active" data-stage="all">總覽（全流程）</button>
+        <button data-stage="s1">Stage 1：Prefill 雙層拆分</button>
+        <button data-stage="s2">Stage 2：Loop-1 輕量路由</button>
+        <button data-stage="s3">Stage 3：稀疏拼裝</button>
+        <button data-stage="s4">Stage 4：Loop-2 解碼</button>
+      </div>
+
+      <div class="svg-box">
+        <svg viewBox="0 0 920 295" style="width:100%;min-width:700px;height:auto;display:block" role="img" aria-label="Pillar B Two-Tier KV Block Diagram">
+          <defs>
+            <marker id="mMuted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#51695d"/>
+            </marker>
+            <marker id="mJade" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#187352"/>
+            </marker>
+            <marker id="mAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#96690a"/>
+            </marker>
+          </defs>
+
+          <text x="14" y="18" font-size="12" font-weight="700" fill="#51695d" font-family="ui-monospace,Menlo,monospace">STAGE 1 · PREFILL 雙層拆分</text>
+          <text x="292" y="18" font-size="12" font-weight="700" fill="#51695d" font-family="ui-monospace,Menlo,monospace">STAGE 2 · LOOP-1 輕量路由</text>
+          <text x="546" y="18" font-size="12" font-weight="700" fill="#51695d" font-family="ui-monospace,Menlo,monospace">STAGE 3 · 稀疏拼裝</text>
+          <text x="752" y="18" font-size="12" font-weight="700" fill="#51695d" font-family="ui-monospace,Menlo,monospace">STAGE 4 · LOOP-2 解碼</text>
+
+          <g id="pb-s1" style="transition:opacity .2s">
+            <rect x="12" y="30" width="236" height="46" rx="8" fill="#ffffff" stroke="#8fb3a1" stroke-width="1.5"/>
+            <text x="24" y="50" font-size="12.5" font-weight="700" fill="#13221b">長上下文 Context (N = 5.6K~128K)</text>
+            <text x="24" y="67" font-size="12" fill="#51695d">Chunked SDPA Prefill（512 tok/chunk）</text>
+
+            <path d="M 74 76 L 74 100" stroke="#51695d" stroke-width="1.5" marker-end="url(#mMuted)"/>
+            <path d="M 186 76 L 186 100" stroke="#187352" stroke-width="1.6" marker-end="url(#mJade)"/>
+
+            <rect x="12" y="102" width="236" height="46" rx="8" fill="#e4f3f5" stroke="#1f6f78" stroke-width="1.5" stroke-dasharray="4 3"/>
+            <text x="24" y="122" font-size="12.5" font-weight="700" fill="#13221b">24 層 Linear Attn · O(1) 恆定狀態</text>
+            <text x="24" y="139" font-size="12" fill="#1f6f78">原封保留（零壓縮、承載全域語意）</text>
+
+            <rect x="12" y="158" width="236" height="60" rx="8" fill="#e1f3ea" stroke="#187352" stroke-width="1.8"/>
+            <text x="24" y="177" font-size="12.5" font-weight="700" fill="#0f543b">8 層 Full Attn → Tier-1 粗粒度 KV</text>
+            <text x="24" y="194" font-size="12" fill="#13221b">Sink(32) + Pool-8× Mean + Local(32)</text>
+            <text x="24" y="210" font-size="12" fill="#51695d">常駐 GPU HBM · 長度壓縮 7.2×</text>
+
+            <rect x="12" y="228" width="236" height="54" rx="8" fill="#fcf5e1" stroke="#96690a" stroke-width="1.5"/>
+            <text x="24" y="248" font-size="12.5" font-weight="700" fill="#13221b">Tier-2 精確 FP16 區塊庫（冷存）</text>
+            <text x="24" y="266" font-size="12" fill="#96690a">32-tok Blocks B₀..Bₘ · 按需只取 8%</text>
+          </g>
+
+          <path d="M 248 188 L 288 188" stroke="#187352" stroke-width="1.8" marker-end="url(#mJade)"/>
+          <path d="M 248 255 L 626 255 L 626 208" fill="none" stroke="#96690a" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#mAmber)"/>
+          <text x="342" y="274" font-size="12" fill="#96690a" font-weight="600">僅搬運 Top-k（8%）精確 FP16 區塊，92% 背景維持 Pool-8×</text>
+
+          <path d="M 248 116 L 828 116 L 828 88" fill="none" stroke="#1f6f78" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#mMuted)"/>
+          <text x="430" y="108" font-size="12" fill="#1f6f78">24 層 Linear O(1) 狀態直通解碼（不經壓縮）</text>
+
+          <g id="pb-s2" style="transition:opacity .2s">
+            <rect x="292" y="30" width="214" height="46" rx="8" fill="#ffffff" stroke="#8fb3a1" stroke-width="1.5"/>
+            <text x="304" y="50" font-size="12.5" font-weight="700" fill="#13221b">使用者 Query Q（0-Gen）</text>
+            <text x="304" y="67" font-size="12" fill="#51695d">只掃 Tier-1，不生成任何輸出 token</text>
+
+            <path d="M 399 76 L 399 130" stroke="#187352" stroke-width="1.6" marker-end="url(#mJade)"/>
+
+            <rect x="292" y="134" width="214" height="106" rx="8" fill="#ffffff" stroke="#187352" stroke-width="1.8"/>
+            <text x="304" y="155" font-size="12.5" font-weight="700" fill="#0f543b">3-Token SDPA Hook 路由</text>
+            <text x="304" y="173" font-size="12" fill="#13221b" font-family="ui-monospace,Menlo,monospace">Q[first, mean, last] · K_coarse</text>
+            <text x="304" y="191" font-size="12" fill="#51695d">監聽層 [7, 11, 15, 19, 23, 27]</text>
+            <text x="304" y="209" font-size="12" fill="#51695d">Layer 27 Early Exit（跳過 28–31）</text>
+            <text x="304" y="227" font-size="12" font-weight="700" fill="#187352">輸出 Top-k (8%) 索引 · ~195 ms</text>
+          </g>
+
+          <path d="M 506 182 L 542 182" stroke="#187352" stroke-width="1.8" marker-end="url(#mJade)"/>
+
+          <g id="pb-s3" style="transition:opacity .2s">
+            <rect x="546" y="134" width="166" height="72" rx="8" fill="#ffffff" stroke="#96690a" stroke-width="1.8"/>
+            <text x="558" y="154" font-size="12.5" font-weight="700" fill="#13221b">雙層拼裝（Splice）</text>
+            <text x="558" y="172" font-size="12" fill="#51695d">92% Pool-8× ＋ 8% 原精度</text>
+            <text x="558" y="190" font-size="12" font-weight="700" fill="#0f543b">活躍 KV 4.74× · 8× 降噪</text>
+
+            <rect x="546" y="212" width="166" height="28" rx="6" fill="#edf5f0" stroke="#cde0d5"/>
+            <rect x="552" y="219" width="14" height="14" rx="2" fill="#34578a"/>
+            <rect x="568" y="219" width="38" height="14" rx="2" fill="#8fb3a1"/>
+            <rect x="608" y="219" width="22" height="14" rx="2" fill="#d97706"/>
+            <rect x="632" y="219" width="32" height="14" rx="2" fill="#8fb3a1"/>
+            <rect x="666" y="219" width="22" height="14" rx="2" fill="#d97706"/>
+            <rect x="690" y="219" width="16" height="14" rx="2" fill="#34578a"/>
+          </g>
+
+          <path d="M 712 170 L 748 170" stroke="#187352" stroke-width="1.8" marker-end="url(#mJade)"/>
+
+          <g id="pb-s4" style="transition:opacity .2s">
+            <rect x="752" y="30" width="156" height="56" rx="8" fill="#e4f3f5" stroke="#1f6f78" stroke-width="1.5"/>
+            <text x="764" y="51" font-size="12.5" font-weight="700" fill="#13221b">24 層 Linear 狀態</text>
+            <text x="764" y="70" font-size="12" fill="#1f6f78">＋ 8 層拼裝 FP16 KV</text>
+
+            <path d="M 830 86 L 830 130" stroke="#51695d" stroke-width="1.5" marker-end="url(#mMuted)"/>
+
+            <rect x="752" y="134" width="156" height="106" rx="8" fill="#e1f3ea" stroke="#0f543b" stroke-width="2"/>
+            <text x="764" y="155" font-size="12.5" font-weight="700" fill="#0f543b">Loop-2 SDPA 解碼</text>
+            <text x="764" y="173" font-size="12" fill="#13221b">標準 FP16 Attention</text>
+            <text x="764" y="191" font-size="12" fill="#51695d">零自研 CUDA Kernel</text>
+            <text x="764" y="209" font-size="12" font-weight="700" fill="#13221b">128K KV: 0.85 GB</text>
+            <text x="764" y="227" font-size="12" font-weight="700" fill="#0f543b">120 題保留 93.3%</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="stage-info">
+        <span id="stageText"><strong>總覽：</strong>Pillar B 屬「兩級 KV 虛擬記憶體＋頻寬加速」（非 MTP，但與 MTP 正交可疊乘）；只壓縮 8 層 Full Attn 的 <code>O(N)</code> KV，128K 活躍 KV 壓至 <code>0.85 GB</code>（較 Qwen3-4B 省 <code>21.24×</code>）。</span>
+        <span class="badge b-jade" id="stageBadge">5,600 → ~1,180 Active Slots (4.74×)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: 120-TASK MEASURED BASELINE & BOOTSTRAP CIs -->
+  <section id="phase12">
+    <div class="sec-head">
+      <div>
+        <div class="sec-tag">02 · 120-TASK HISTORICAL BENCHMARK &amp; BOOTSTRAP 95% CIs</div>
+        <h2>Phase 1（Base）vs. Phase 2（<code>Ref_T1</code>）實測統計與公式診斷</h2>
+      </div>
+      <span class="badge b-slate">10,000 次分層配對 Bootstrap 覆核</span>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <h3 style="margin-bottom:10px">120 題四大公開基準分數對照（每基準 30 題）</h3>
+        <div class="svg-box" id="phaseChartBox"></div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:var(--muted)">
+          <span><span style="display:inline-block;width:11px;height:11px;background:#34578a;border-radius:2px;vertical-align:middle;margin-right:4px"></span>Base Full FP16</span>
+          <span><span style="display:inline-block;width:11px;height:11px;background:#187352;border-radius:2px;vertical-align:middle;margin-right:4px"></span>Base + Pool-8× L2</span>
+          <span><span style="display:inline-block;width:11px;height:11px;background:#b47b11;border-radius:2px;vertical-align:middle;margin-right:4px"></span>Ref_T1 + Pool-8× L2</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3 style="margin-bottom:10px">舊 Phase 3（<code>additive</code>）門控軌跡與公式修補對照</h3>
+        <div class="svg-box" id="gateChartBox"></div>
+        <div class="callout warn" style="margin-top:10px;font-size:13.4px">
+          <strong>公式修正對照：</strong>舊 Phase 3 誤用 <code>h + α·F(h+βh_in)</code>（無 <code>−h</code> 與 <code>1/√r</code>），<code>tanh(α)</code> 收斂於微負 <code>-0.0094</code>；新版已還原 Exp 01–02 原版插值 <strong><code>h + α·(F(h+βh_in)+δ−h)</code></strong>（預設 <code>--loop-formula interp</code>），下一輪將直接檢驗正門控是否重現。
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:16px">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>逐題配對統計比較（10,000 次分層 Bootstrap）</th>
+              <th class="num">分數差異 Δ</th>
+              <th class="num">95% CI</th>
+              <th>統計與工程判讀</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Base + Pool-8× vs. Base Full FP16</strong>（<code>n=120</code>）</td>
+              <td class="num">-3.71</td>
+              <td class="num">[-7.89, +0.26]</td>
+              <td><code>93.3%</code> 保留較 48 題（<code>99.93%</code>）更適合作為研究基準；OCC 壓縮後平均延遲 <strong><code>+11.04%</code></strong>（<code>1,316 → 1,461 ms</code>）。</td>
+            </tr>
+            <tr>
+              <td><strong>Ref_T1 + Pool-8× vs. Base + Pool-8×</strong>（<code>n=120</code>）</td>
+              <td class="num">-5.40</td>
+              <td class="num">[-11.23, +0.16]</td>
+              <td>全 32 層 SFT 退步跡象明顯（邊界近 0），需補 <strong>Ref_T1 Full KV</strong> 才可精確分離遺忘與壓縮交互作用。</td>
+            </tr>
+            <tr class="ref-row">
+              <td><strong>RepoBench-P 壓縮損失</strong>（Base P8 vs. Full，<code>n=30</code>）</td>
+              <td class="num" style="color:var(--rose);font-weight:700">-12.52</td>
+              <td class="num" style="color:var(--rose);font-weight:700">[-24.13, -2.16]</td>
+              <td><strong>95% 統計顯著（不跨 0）</strong>——RepoBench 是目前最優先拆解的壓縮弱點（P2 排入 Oracle retrieval 診斷）。</td>
+            </tr>
+            <tr>
+              <td><strong>RepoBench-P SFT 增益</strong>（Ref_T1 vs. Base P8，<code>n=30</code>）</td>
+              <td class="num" style="color:var(--jade-deep)">+6.60</td>
+              <td class="num">[-1.47, +15.56]</td>
+              <td>點估計亮眼（10 勝 3 敗）但 CI 跨 0，保留為待驗證假說。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid-3" style="margin-top:14px">
+        <div class="mini-card">
+          <h4>實抽 160 筆稽核（<code>40×4, seed=3407</code>）</h4>
+          <p><code>HotpotQA 52 (32.5%, ans p50=12字)</code>、<code>LongAlign 47 (29.4%, 46/47 截斷)</code>、<code>OpenFrontier/Riemann 61 (38.1%, ans p50=3,189字)</code>。新版自動寫入 <code>sampled_data_audit</code>。</p>
+        </div>
+        <div class="mini-card">
+          <h4>三層評測包零污染分級</h4>
+          <p><code>eval_48</code>（Dev）與 <code>eval_120</code>（Historical）有 <code>15/48 (31.25%)</code> 同題；全新 <strong><code>public_longctx_final_test_200.jsonl.gz</code></strong>（50/基準，<code>2.5 MB</code>）與 train/48/120 皆 <strong>0 重疊</strong>。</p>
+        </div>
+        <div class="mini-card">
+          <h4>決策紀律：暫緩 Exp 08</h4>
+          <p>維持原決議：<strong>現階段不導入 Compression-aware Distillation</strong>，避免混入多餘變因；先將完整 2×2＋T=1 矩陣數字補齊。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: FINALIZED 2x2 + T=1 MATRIX & P0->P2 EXECUTION ORDER -->
+  <section id="plan">
+    <div class="sec-head">
+      <div>
+        <div class="sec-tag">03 · FINALIZED 2×2 + T=1 PROTOCOL &amp; EXECUTION ORDER</div>
+        <h2>完整 2×2＋<code>T=1</code> 因子矩陣、交互指標 <code>I</code> 與 P0→P2 執行腳本</h2>
+      </div>
+      <span class="badge b-jade">全部本地工具鏈就緒</span>
+    </div>
+
+    <div class="panel">
+      <div class="callout" style="margin-top:0;margin-bottom:12px">
+        <strong>A × B 抗壓縮交互作用指標（由 <code>analyze_exp07_matrix.py</code> 自動檢定）：</strong>
+        <code>I = (M1_Pool − M1_Full) − (Ref_Pool − Ref_Full)</code>
+        —— 若 <strong><code>I &gt; 0</code></strong>，代表相對於標準 LoRA，<strong>Pillar A（Gated Loop-LoRA）確實能降低 Pillar B（Pool-8×）造成的品質壓縮損失</strong>。
+      </div>
+
+      <div class="matrix-grid">
+        <div class="mx-cell mx-head">Model Arm ↓ \ KV →</div>
+        <div class="mx-cell mx-head"><code>Full FP16 KV</code>（1.00×）</div>
+        <div class="mx-cell mx-head"><code>Pool-8× Loop-2</code>（4.74×）</div>
+
+        <div class="mx-cell mx-head"><strong>Base</strong>（冷凍 <code>OCC-4B</code>, <code>T=1</code>）</div>
+        <div class="mx-cell mx-done"><span class="badge b-jade">已完成</span> <code>55.12</code>（120 題天花板）</div>
+        <div class="mx-cell mx-done"><span class="badge b-jade">已完成</span> <code>51.41</code>（93.3%，純 Pillar B）</div>
+
+        <div class="mx-cell mx-head"><strong>Ref_T1</strong>（標準 LoRA, <code>T=1</code>）</div>
+        <div class="mx-cell mx-next"><span class="badge b-rose">P0 必補</span> 隔離 SFT 遺忘量 ＋ 計算 <code>I</code> 必要分母</div>
+        <div class="mx-cell mx-done"><span class="badge b-jade">已完成</span> <code>46.01</code>（120 題控制組）</div>
+
+        <div class="mx-cell mx-head"><strong>M1_all <code>T=1</code></strong>（同權重）</div>
+        <div class="mx-cell mx-next"><span class="badge b-amber">P1 必補</span> 零重訓載入 <code>.tar.gz</code>，檢驗 Loop 訓練是否改變底座 LoRA</div>
+        <div class="mx-cell mx-next"><span class="badge b-amber">P1 必補</span> 隔離推論深度淨增益 <code>M1(T=2) − M1(T=1)</code></div>
+
+        <div class="mx-cell mx-head"><strong>M1_all <code>T=2</code></strong>（<code>interp</code>）</div>
+        <div class="mx-cell mx-next"><span class="badge b-rose">P0 必測</span> 首次取得純 Pillar A（120 題 Full KV）端到端成績</div>
+        <div class="mx-cell mx-next"><span class="badge b-rose">P0 必測</span> 完成原計畫三方公平對照並算出 <code>I</code></div>
+
+        <div class="mx-cell mx-head"><strong>M1_gates_only <code>T=2</code></strong></div>
+        <div class="mx-cell"><span class="badge b-teal">P1 凍 32 層</span> <code>+81.9K</code>（323 KB）純門控 Full KV</div>
+        <div class="mx-cell"><span class="badge b-teal">P1 凍 32 層</span> <code>+81.9K</code>（323 KB）無底座遺忘 A+B</div>
+      </div>
+
+      <h3 style="margin-top:20px;margin-bottom:8px">執行優先級清單（P0 → P1 → P2）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>優先級</th>
+              <th>任務項目</th>
+              <th>狀態</th>
+              <th>目的</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="best-row">
+              <td><span class="badge b-jade">P0 · Done</span></td>
+              <td>Checkpoint <code>.tar.gz</code> 保存載入 ＋ <code>interp</code> 公式 ＋ <code>sampled_data_audit</code> ＋ 200 題獨立終考 ＋ Bootstrap 分析器</td>
+              <td>本地已驗證（0 CU）</td>
+              <td>消除所有工程斷鏈與實驗設計偏差。</td>
+            </tr>
+            <tr class="ref-row">
+              <td><span class="badge b-rose">P0 · Next 1</span></td>
+              <td><code>Ref_T1 Full KV</code>（120 題）＋ 下載 <code>.tar.gz</code></td>
+              <td>待 GPU 額度</td>
+              <td>精確隔離 SFT 遺忘量，補齊 <code>I</code> 所需控制項。</td>
+            </tr>
+            <tr class="ref-row">
+              <td><span class="badge b-rose">P0 · Next 2</span></td>
+              <td><code>M1_all T=2</code>（<code>interp</code>）× Full / Pool-8×（120 題）＋ 下載 <code>.tar.gz</code></td>
+              <td>待 GPU 額度</td>
+              <td>以正確插值公式完成原計畫公平對照收官。</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-amber">P1 · Next 3</span></td>
+              <td>同一份 <code>M1_all</code> 跑 <code>eval-saved --loops 1</code> × Full / Pool-8×（零重訓）</td>
+              <td>待 Next 2 權重</td>
+              <td>隔離純推論多跑一次 Loop 的深度增益。</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-amber">P1 · Next 4</span></td>
+              <td><code>M1_gates_only</code>（<code>+81.9K</code> 凍 32 層）× Full / Pool-8×</td>
+              <td>待 GPU 額度</td>
+              <td>驗證凍結 32 層底座與 8 層路由矩陣方案。</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-slate">P2 · Next 5</span></td>
+              <td>RepoBench Oracle Retrieval 診斷 ＋ <code>--preset 200</code> 獨立終考</td>
+              <td>200 題資料集已備妥</td>
+              <td>拆解 RepoBench 顯著壓縮損失來源並確認零污染泛化。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 style="margin-top:18px;margin-bottom:6px">下一輪定稿執行指令（含自動保存 Checkpoint 與統計腳本）</h3>
+      <div class="cmd-box">
+        <button class="copy-btn" id="copyBtn" type="button">複製指令</button>
+        <pre id="cmdPre"><code># 0. 本地 0-CU 稽核（編譯 + interp/additive 單元測試 + 48/120 零洩漏與跨包重疊）
+./scripts/run_e2e_eval_suite.sh check
+
+# 1. P0-1：補測 Ref_T1 Full KV（120 題，自動下載 JSON + .tar.gz 後關機）
+./scripts/run_e2e_eval_suite.sh run --preset 120 --arm ref_t1 --kv full_only --auto-stop
+
+# 2. P0-2：跑 M1_all (interp) T=2 × Full/Pool-8x（120 題，自動下載 JSON + .tar.gz）
+./scripts/run_e2e_eval_suite.sh run --preset 120 --arm m1_all --loop-formula interp --kv both --auto-stop
+
+# 3. P1-1：零重訓！上傳剛下載的 M1_all .tar.gz 評測 T=1 × Full/Pool-8x
+./scripts/run_e2e_eval_suite.sh eval-saved \
+  --ckpt artifacts/e2e_eval/checkpoints/ckpt_e2e_120_m1_all_interp_both.tar.gz \
+  --preset 120 --loops 1 --kv both --auto-stop
+
+# 4. P1-2：驗證凍結 32 層底座方案（+81.9K 門控，323 KB）
+./scripts/run_e2e_eval_suite.sh run --preset 120 --arm m1_gates_only --loop-formula interp --kv both --auto-stop
+
+# 5. 自動產出完整 2x2+T=1 矩陣、交互項 I 與 10,000 次分層 Bootstrap 95% CI
+python3 scripts/analyze_exp07_matrix.py \
+  --ref-full artifacts/e2e_eval/e2e_120_ref_t1_interp_full_only.json \
+  --m1-t2    artifacts/e2e_eval/e2e_120_m1_all_interp_both.json \
+  --m1-t1    artifacts/e2e_eval/eval_saved_ckpt_e2e_120_m1_all_interp_both_p120_T1_both.json \
+  --m1-gates artifacts/e2e_eval/e2e_120_m1_gates_only_interp_both.json
+
+# 6. P2：以完全無重疊的 200 題獨立終考驗證最終勝出 Checkpoint
+./scripts/run_e2e_eval_suite.sh eval-saved \
+  --ckpt artifacts/e2e_eval/checkpoints/&lt;winner&gt;.tar.gz \
+  --preset 200 --loops 2 --kv both --auto-stop</code></pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot-inner">
+    <span>KC2 Lab · Experiment Report 07-Beta v2（<code>feedback_result_7-2.html</code>）· 2026-12-30</span>
+    <span>工具鏈：<code>train_eval_occ4b_m1.py</code> · <code>run_e2e_eval_suite.sh</code> · <code>analyze_exp07_matrix.py</code> · <code>prepare_independent_test.py</code></span>
+  </div>
+</footer>
+
+<script>
+(function(){
+  const STAGE_INFO = {
+    all: {
+      text: '<strong>總覽：</strong>Pillar B 屬「兩級 KV 虛擬記憶體＋頻寬加速」（非 MTP，但與 MTP 正交可疊乘）；只壓縮 8 層 Full Attn 的 <code>O(N)</code> KV，128K 活躍 KV 壓至 <code>0.85 GB</code>（較 Qwen3-4B 省 <code>21.24×</code>）。',
+      badge: '5,600 → ~1,180 Active Slots (4.74×)'
+    },
+    s1: {
+      text: '<strong>Stage 1（Prefill 雙層拆分）：</strong>8 層全注意力主體以 <code>stride=8</code> Mean Pooling 產出 Tier-1 粗粒度 KV 常駐 HBM；原精度 32-tok 區塊留存 Tier-2 冷存；24 層 Linear 狀態零壓縮保留。',
+      badge: 'Tier-1 長度 7.2× 壓縮 · 24 Linear O(1)'
+    },
+    s2: {
+      text: '<strong>Stage 2（Loop-1 輕量路由）：</strong>以 Query 的 <code>[first, mean, last]</code> 3 向量對 <code>K_coarse</code> 執行 100% SDPA 點積，僅監聽層 <code>[7,11,15,19,23,27]</code> 後立刻 Early Exit，零生成選出 Top-k（8%）。',
+      badge: 'Route ~195 ms · 跳過 Layer 28–31 + lm_head'
+    },
+    s3: {
+      text: '<strong>Stage 3（稀疏拼裝）：</strong>只把 Top-k（8%）區塊換回原精度 32-tok FP16，92% 背景維持 <code>Pool-8×</code>——同時實現 <code>4.74×</code> KV 省顯存與 <code>8×</code> Softmax 訊噪比降噪。',
+      badge: 'Splice ~12.4 ms · 8× 背景雜訊壓制'
+    },
+    s4: {
+      text: '<strong>Stage 4（Loop-2 解碼）：</strong>將 24 層 Linear 狀態＋8 層拼裝 FP16 KV 送入標準 SDPA 自迴歸解碼（零自研 CUDA Kernel）；120 題保留 <code>93.3%</code>（48 題 <code>99.93%</code>）。',
+      badge: '128K KV: 18.00 → 0.85 GB (21.24×)'
+    }
+  };
+  const stageGroups = {
+    s1: document.getElementById('pb-s1'),
+    s2: document.getElementById('pb-s2'),
+    s3: document.getElementById('pb-s3'),
+    s4: document.getElementById('pb-s4')
+  };
+  document.getElementById('stageControls').addEventListener('click', function(ev){
+    const btn = ev.target.closest('button[data-stage]');
+    if(!btn) return;
+    const st = btn.getAttribute('data-stage');
+    document.querySelectorAll('#stageControls button').forEach(function(b){
+      b.classList.toggle('active', b === btn);
+    });
+    Object.keys(stageGroups).forEach(function(k){
+      stageGroups[k].style.opacity = (st === 'all' || st === k) ? '1' : '0.25';
+    });
+    document.getElementById('stageText').innerHTML = STAGE_INFO[st].text;
+    document.getElementById('stageBadge').textContent = STAGE_INFO[st].badge;
+  });
+
+  const suites = [
+    { name: 'BABILong', full: 40.00, bp8: 40.00, ref: 23.33 },
+    { name: 'HotpotQA', full: 54.72, bp8: 51.86, ref: 46.67 },
+    { name: 'MultiField', full: 60.91, bp8: 61.45, ref: 55.12 },
+    { name: 'RepoBench', full: 64.86, bp8: 52.34, ref: 58.94 },
+    { name: 'Overall', full: 55.12, bp8: 51.41, ref: 46.01 }
+  ];
+  (function renderPhaseChart(){
+    const W = 500, H = 250, padL = 36, padR = 12, padT = 18, padB = 34;
+    const plotW = W - padL - padR, plotH = H - padT - padB, maxV = 75;
+    let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">';
+    [0, 25, 50, 75].forEach(function(g){
+      const y = padT + plotH * (1 - g / maxV);
+      svg += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="#cde0d5" stroke-dasharray="3 3"/>';
+      svg += '<text x="' + (padL - 6) + '" y="' + (y + 4) + '" text-anchor="end" font-size="11" fill="#51695d" font-family="ui-monospace,Menlo,monospace">' + g + '</text>';
+    });
+    const grpW = plotW / suites.length, barW = 20, gap = 4;
+    suites.forEach(function(s, i){
+      const cx = padL + i * grpW + grpW / 2;
+      const x0 = cx - (barW * 3 + gap * 2) / 2;
+      [{ v: s.full, c: '#34578a' }, { v: s.bp8, c: '#187352' }, { v: s.ref, c: '#b47b11' }].forEach(function(b, j){
+        const bh = plotH * (b.v / maxV), bx = x0 + j * (barW + gap), by = padT + plotH - bh;
+        svg += '<rect x="' + bx.toFixed(1) + '" y="' + by.toFixed(1) + '" width="' + barW + '" height="' + bh.toFixed(1) + '" rx="3" fill="' + b.c + '"/>';
+        svg += '<text x="' + (bx + barW / 2).toFixed(1) + '" y="' + (by - 4).toFixed(1) + '" text-anchor="middle" font-size="9.5" font-weight="700" fill="' + b.c + '" font-family="ui-monospace,Menlo,monospace">' + b.v.toFixed(1) + '</text>';
+      });
+      svg += '<text x="' + cx.toFixed(1) + '" y="' + (H - 12) + '" text-anchor="middle" font-size="11.5" font-weight="' + (i === 4 ? '700' : '600') + '" fill="#13221b">' + s.name + '</text>';
+    });
+    svg += '</svg>';
+    document.getElementById('phaseChartBox').innerHTML = svg;
+  })();
+
+  const gatePts = [
+    { step: 0,  a: 0.0000,   b: 0.0000,   u: 0.0000 },
+    { step: 1,  a: 0.0050,   b: 0.0000,   u: 0.0000 },
+    { step: 10, a: -0.0220,  b: -0.0821,  u: 0.0588 },
+    { step: 20, a: -0.0119,  b: -0.0120,  u: 0.0816 },
+    { step: 30, a: -0.0178,  b: 0.0154,   u: 0.0902 },
+    { step: 40, a: -0.0094,  b: 0.0226,   u: 0.0916 }
+  ];
+  (function renderGateChart(){
+    const W = 500, H = 220, padL = 44, padR = 16, padT = 18, padB = 34;
+    const plotW = W - padL - padR, plotH = H - padT - padB, minY = -0.10, maxY = 0.11;
+    function sx(step){ return padL + (step / 40) * plotW; }
+    function sy(val){ return padT + plotH * (1 - (val - minY) / (maxY - minY)); }
+    let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">';
+    [-0.10, -0.05, 0.00, 0.05, 0.10].forEach(function(g){
+      const y = sy(g);
+      svg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="' + (g === 0 ? '#8fb3a1' : '#cde0d5') + '" stroke-dasharray="' + (g === 0 ? '' : '3 3') + '"/>';
+      svg += '<text x="' + (padL - 6) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="#51695d" font-family="ui-monospace,Menlo,monospace">' + g.toFixed(2) + '</text>';
+    });
+    [0, 10, 20, 30, 40].forEach(function(st){
+      svg += '<text x="' + sx(st).toFixed(1) + '" y="' + (H - 12) + '" text-anchor="middle" font-size="11" fill="#51695d" font-family="ui-monospace,Menlo,monospace">S' + st + '</text>';
+    });
+    function drawLine(key, color, label, dy){
+      const d = gatePts.map(function(p, idx){ return (idx === 0 ? 'M ' : 'L ') + sx(p.step).toFixed(1) + ' ' + sy(p[key]).toFixed(1); }).join(' ');
+      svg += '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2.3"/>';
+      gatePts.forEach(function(p){
+        svg += '<circle cx="' + sx(p.step).toFixed(1) + '" cy="' + sy(p[key]).toFixed(1) + '" r="3.4" fill="' + color + '"/>';
+      });
+      const last = gatePts[gatePts.length - 1];
+      svg += '<text x="' + (sx(last.step) - 6).toFixed(1) + '" y="' + (sy(last[key]) + dy).toFixed(1) + '" text-anchor="end" font-size="11" font-weight="700" fill="' + color + '" font-family="ui-monospace,Menlo,monospace">' + label + ' (' + last[key].toFixed(4) + ')</text>';
+    }
+    drawLine('u', '#1f6f78', '||loop_up||', -8);
+    drawLine('b', '#187352', 'tanh(β)', -8);
+    drawLine('a', '#9a3442', 'tanh(α)', 15);
+    svg += '</svg>';
+    document.getElementById('gateChartBox').innerHTML = svg;
+  })();
+
+  document.getElementById('copyBtn').addEventListener('click', function(){
+    const txt = document.getElementById('cmdPre').innerText;
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(txt).then(function(){
+        const b = document.getElementById('copyBtn');
+        b.textContent = '已複製 ✓';
+        setTimeout(function(){ b.textContent = '複製指令'; }, 1600);
+      });
+    }
+  });
+})();
+</script>
+</body>
+</html>

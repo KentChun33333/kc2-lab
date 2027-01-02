@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>07.3 · 只在循環四層掛載 LoRA｜KC2 Lab</title>
+<style>
+*{box-sizing:border-box}html{scroll-padding-top:16px}body{margin:0;color:#211e19;background:#f5efe6;font:16px/1.7 system-ui,"PingFang TC",sans-serif;font-variant-numeric:tabular-nums;--g:#11634e;--r:#a03f2c;--line:#ddd5c7}
+main,nav{width:min(1100px,93%);margin:auto}nav,.row,.controls,.ticks{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}nav{border-bottom:1px solid #beb4a6;padding:18px 0;font-size:14px}a{color:var(--g);text-underline-offset:4px}nav a{color:inherit;text-decoration:none}nav a:hover{text-decoration:underline}
+header{padding:38px 0 24px}small,.tag,code,pre,.ticks,.num,nav b{font:600 13px/1.6 ui-monospace,Menlo,monospace;letter-spacing:.035em}.tag{color:var(--r);letter-spacing:.09em}h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,5vw,58px);line-height:1.19;letter-spacing:-.04em;margin:12px 0}h1 em,.green{font-style:normal;color:var(--g)}header p{color:#534b42;max-width:820px;font-size:17px}
+section{margin-bottom:30px}h2{font-size:clamp(21px,3vw,29px);line-height:1.38;letter-spacing:-.02em}h2 span{color:var(--r);font:600 15px monospace;margin-right:10px}h3{font-size:19px}article,.box{background:white;border:1px solid var(--line);border-radius:14px;overflow:hidden}.pair{display:grid;grid-template-columns:1fr 1fr;gap:18px}.head,.box{padding:22px 25px}.head{border-bottom:1px solid var(--line)}.head p,.note,footer{font-size:14px;color:#615a52}.old{--accent:var(--r);--light:#fbe9df;--edge:#e3ac99}.new{--accent:var(--g);--light:#e3f4ed;--edge:#8ac6b4}
+.head b{color:var(--accent)}.head h3{font-size:22px;margin:4px 0}.head .num{font-size:15px;color:var(--accent)}
+.paper{padding:18px 7%;background-color:#fffcf7;background-image:linear-gradient(#eee9e080 1px,transparent 1px),linear-gradient(90deg,#eee9e080 1px,transparent 1px);background-size:22px 22px}
+.node{display:flex;align-items:center;justify-content:space-between;gap:7px;padding:10px 14px;border:1px solid var(--edge);background:var(--light);color:var(--accent);border-radius:9px;font-size:14px;font-weight:650}.node code{white-space:nowrap}.frozen{background:#f4f2ef;border-color:#d5d0c9;color:#615e59}.arrow{text-align:center;line-height:24px;color:#695e51;font-size:18px}.loop{position:relative;border:1.5px dashed #32826d;border-radius:12px;padding:12px 42px 12px 12px;background:#f5fcf8}.loop .node{background:#d8f1e6;border-color:#94c9b6;color:#115b48}.loop svg{position:absolute;right:5px;top:12%;width:36px;height:76%;color:var(--g)}.extra{font-size:13px;background:white;border:1px solid var(--edge);color:var(--accent);padding:7px 10px;margin:8px 0;border-radius:7px}.gate{background:#24221f;color:white;text-align:center;font-size:13px;padding:6px;border-radius:7px}
+.track{display:grid;grid-template-columns:repeat(32,1fr);gap:2px;margin:12px 0 2px}.track i{background:#cbc6be;height:17px;border-radius:2px}.old .track i{background:#d77958}.track i.on,.old .track i.on{background:#16745a}.ticks{display:grid;grid-template-columns:16fr 4fr 12fr;gap:0}.ticks span:nth-child(2){text-align:center;white-space:nowrap}.ticks span:last-child{text-align:right}.ticks{color:#615a52;font-size:11px}.caption{margin:12px 0 0;color:#584f44;font-size:14px}
+.box h2{margin-bottom:14px}.controls{justify-content:flex-start;gap:8px;margin:14px 0}.controls strong{margin-right:5px}button{border:1px solid #aa9e8e;background:white;color:#211e19;cursor:pointer;border-radius:7px;padding:8px 15px;font:600 14px system-ui}button[aria-pressed=true]{background:#211e19;color:white;border-color:#211e19}button:hover{border-color:#bc5836}button:focus-visible,a:focus-visible{outline:3px solid #3465ba;outline-offset:3px}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:15px}th,td{padding:10px 8px;text-align:center;border-bottom:1px solid #e8e2d8}th{background:#faf6ef;color:#575048;font-size:13px}td:first-child,th:first-child{text-align:left}td.on{color:var(--g);background:#ecf8f3;font-weight:650}td.off{color:#786e64}td.remove{background:#fceee7;color:var(--r)}.scroll{overflow:auto}tr.focus{outline:2px solid #13735b;outline-offset:-2px}.meter{background:#ece7de;height:12px;border-radius:3px;margin:8px 0 14px;overflow:hidden}.meter div{height:100%;background:#16745a}.big{font:700 clamp(24px,3vw,34px) ui-monospace,monospace;color:var(--g)}.sub{padding:15px 0;border-top:1px solid var(--line);margin-top:16px}.callout{background:#e9f6f1;border-left:3px solid #16745a;padding:12px 16px;margin-top:14px;border-radius:0 6px 6px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#262522;color:#f8f5ec;padding:16px;border-radius:8px;font-weight:400}li+li{margin-top:8px}footer{padding:0 0 42px;overflow-wrap:anywhere}.trace{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:12px 0}.trace b{background:#e3f4ed;color:var(--g);padding:6px 10px;border-radius:6px}.trace span{font:13px monospace}
+@media(max-width:750px){.pair{grid-template-columns:1fr}.box,.head{padding:16px}header{padding-top:25px}nav{gap:6px}nav .row{gap:9px}table{font-size:13px}th,td{padding:8px 4px}.paper{padding:14px}.node{font-size:13px;padding:9px}.head h3{font-size:19px}.controls{gap:5px}button{padding:8px 10px}.matrix{min-width:510px}.loop{padding-left:8px}.extra{font-size:12px}}
+@media print{body{background:white;font-size:12px;print-color-adjust:exact;-webkit-print-color-adjust:exact}main{width:100%}nav,.controls{display:none}.pair{grid-template-columns:1fr 1fr}.box,.head{padding:12px}.paper{padding:10px}.node,.extra,.gate{font-size:11px}.box,article,table{break-inside:avoid}header{padding:15px 0}h1{font-size:32px}section{margin-bottom:14px}.scroll{overflow:visible}}
+</style>
+<nav><b>KC2 LAB　/　07.3</b><div class="row"><a href="#map">掛載對照</a><a href="#layers">逐層檢查</a><a href="#design">參數與深度</a><a href="#test">驗證計畫</a></div></nav>
+<main>
+<header><div class="tag">OCC-4B　/　EXPERIMENT 07　·　架構修訂提案</div>
+<h1>只在 <em>L16–19</em> 掛載 LoRA</h1>
+<p>只在四層循環區塊配置一套 adapter，每輪重用同一批權重。拿掉其餘 28 層的 LoRA 與額外低秩分支，保留 α、β 兩個門控純量。固定 Rank 16 時，可訓練參數減少 <b>87.55%</b>。</p></header>
+<section id="map">
+<div class="pair" id="cards"></div>
+<p class="caption">圖例　橘色為超出目標範圍的 LoRA，綠色為循環區塊內保留的 LoRA，灰色為未掛載 LoRA 的層。兩版的原廠權重都凍結。層號由 0 起算，箭頭示意 T=2。</p>
+</section>
+<section class="box" id="layers">
+<h2><span>01</span>一套 adapter，實際掛在哪些投影？</h2>
+<p>「共享」指同一層、同一投影在不同輪次使用同一組 A、B 矩陣。四層內共有 <b>16 組</b> LoRA，各投影仍有各自的權重。</p>
+<div class="controls" id="ranges" aria-label="檢視層段"></div>
+<div class="scroll"><table class="matrix"><thead><tr><th>層號</th><th>注意力</th><th>Q</th><th>K</th><th>V</th><th>O</th><th>Gate</th><th>Up</th><th>Down</th></tr></thead><tbody id="grid"></tbody></table></div>
+<p class="note" id="status" aria-live="polite"></p>
+<p class="note">保留＝兩版皆掛載　移除＝只有舊版掛載　—＝兩版皆未掛載。表中 Gate 為 MLP 的 gate_proj，與 α、β 無關。L16–18 為線性注意力層，L19 為全注意力層。</p>
+</section>
+<section class="pair" id="design">
+<article class="box">
+<h2><span>02</span>調整 LoRA 容量</h2>
+<p class="note">新版參數估算，含兩個純量。舊版固定 Rank 16。</p>
+<div class="controls" id="ranks"><strong>Rank</strong></div>
+<div class="row"><strong>舊版 M1_all</strong><code>21,315,586</code></div>
+<div class="meter"><div style="background:#cd704f"></div></div>
+<div class="row"><strong id="rankLabel"></strong><output id="count" class="big"></output></div>
+<div class="meter"><div id="bar"></div></div>
+<p id="saving" aria-live="polite"></p>
+<table><thead><tr><th>Rank</th><th>可訓練參數</th><th>FP32 權重</th></tr></thead><tbody id="rankTable"></tbody></table>
+<p class="note">依 OCC-4B 四層投影尺寸推算，參數量為 165,888 × Rank + 2。只計權重，不含優化器、KV 或中間運算。縮小 Rank 對品質的影響待測。</p>
+</article>
+<article class="box">
+<h2><span>03</span>調整循環深度</h2>
+<p class="note">T 是四層區塊的總執行次數，由外部指定。</p>
+<div class="controls" id="depths"><strong>深度</strong></div>
+<div class="trace" id="trace"></div>
+<p id="depthText" aria-live="polite"></p>
+<div class="sub"><strong>第一輪</strong>　原始輸入 x 通過帶有 LoRA 的四層區塊 F，得到 h₁。每多一輪，以下式更新。</div>
+<pre>z = h + tanh(β) · x
+h ← h + tanh(α) · (F(z) − h)</pre>
+<p><b>β</b> 控制原始輸入的注入量。<br><b>α</b> 控制沿著新舊表示差值更新的幅度。</p>
+<p class="callout">T=1 直接使用 h₁。T=2、3 分別多跑一次、兩次，每輪重用 F、α 和 β。深度增加會增加運算量，參數量維持不變。</p>
+</article>
+</section>
+<section class="box" id="test">
+<h2><span>04</span>先隔離循環效果，再縮小 Rank</h2>
+<p>舊版 120 題的 M1_all 在 Full KV 得到 53.43 分，Pool-8× 得到 51.85 分。由於循環區塊之外也參與微調，無法單靠這組成績判定四層循環的貢獻。<b>新版尚無實測分數。</b></p>
+<table><thead><tr><th>實驗組</th><th>掛載層</th><th>訓練 T</th><th>評測 T</th><th>用途</th></tr></thead><tbody>
+<tr><td>原廠 OCC</td><td>無</td><td>—</td><td>1</td><td>原廠基準</td></tr>
+<tr><td>四層 LoRA</td><td>16–19</td><td>1</td><td>1</td><td>微調對照</td></tr>
+<tr><td>四層 LoRA + α、β</td><td>16–19</td><td>2</td><td>1、2</td><td>同權重比較深度</td></tr>
+<tr><td>深度外推</td><td>16–19</td><td>2</td><td>3</td><td>探索額外一輪</td></tr>
+</tbody></table>
+<ol>
+<li>先用 Rank 16 比較四層對照組與循環組。固定抽樣、步數、精度與解碼設定。兩組都測 Full KV 和 Pool-8×，分開報告品質與耗時。</li>
+<li>主指標為同一 checkpoint 的 T=2 減 T=1 逐題分差。按任務分層，對重複文件做群組配對 bootstrap，報告 95% 信賴區間，另列每項任務的勝平敗和延遲。</li>
+<li>再以 Rank 8、4 重訓配對組。48 題用於開發，120 題只做歷史比較。兩包有 15 題重疊，定案後另用未參與選型且文件去重的測試集驗證。</li>
+</ol>
+<div class="sub"><h3>新版 Python 參數</h3><p class="note">下方隨 Rank 選擇更新。訓練固定 T=2，同一輪評測 T=2 和 T=1。T=3 須另以 eval_saved 載入並核對權重。</p>
+<pre id="args"></pre>
+<p><b>防止掛錯位置</b>　<code>--lora-r</code> 控制四層內的 LoRA。<code>--loop-rank 0</code> 關閉額外的 loop_down / loop_up。現有 Shell 腳本把兩者都設為 16，請直接使用上方 Python 參數，另依環境指定資料及輸出路徑。</p>
+<p class="callout">訓練前核對可訓練張量。只允許 L16–19 的 16 對 LoRA A/B 與 α、β。確認沒有 loop_down、loop_up 或區塊外 LoRA。存檔重載後，核對 L19 權重名稱與固定輸入 logits。</p></div>
+</section>
+<footer>依據　Exp 07 M1_all · ckpt_e2e_120_m1_all_interp_both.tar.gz 與 e2e_120_m1_all_interp_both.json。舊版位置依 checkpoint 鍵名核對，新版為設計推算。<br>程式索引　scripts/train_eval_occ4b_m1.py · attach_peft_lora、CacheSafeGatedLoopTailWrapper、train_eval_m1。執行腳本　scripts/run_e2e_eval_suite.sh。</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id),fmt=n=>n.toLocaleString('en-US'),inside=i=>i>=16&&i<20;
+const plans=[
+{kind:'old',label:'舊版 · 不符合單一循環區塊設計',name:'全 32 層掛載，另加低秩分支',count:21315586,top:'LoRA · 10,616,832',bottom:'LoRA · 7,962,624',delta:'另加 loop_down / up · 81,920',desc:'區塊外的 28 層也會更新 LoRA，第二輪另加一條修正分支。'},
+{kind:'new',label:'新版 · 目標架構，待實測',name:'只掛四層，跨輪重用',count:2654210,top:'凍結 · 0',bottom:'凍結 · 0',delta:'不掛額外分支 · 0',desc:'只有循環區塊內的 LoRA 與兩個純量可訓練。每多一輪，新增參數為零。'}];
+function card(p){
+ const outer=(a,b)=>'<div class="node '+(p.kind==='new'?'frozen':'')+'"><code>'+a+'</code>'+b+'</div>';
+ return '<article class="'+p.kind+'"><div class="head"><div class="row"><b>'+p.label+'</b><small>RANK 16</small></div><h3>'+p.name+'</h3><div class="num">'+fmt(p.count)+' 個可訓練參數</div><div class="track" aria-hidden="true">'+Array.from({length:32},(_,i)=>'<i class="'+(inside(i)?'on':'')+'"></i>').join('')+'</div><div class="ticks"><span>L00</span><span>L16–19</span><span>L31</span></div></div><div class="paper">'+outer('L00–15',p.top)+'<div class="arrow">↓</div><div class="loop"><div class="node"><code>L16–19</code>LoRA · 2,654,208</div><div class="extra">'+p.delta+'</div><div class="gate">α、β · 2 個共享純量</div><svg viewBox="0 0 36 100" preserveAspectRatio="none" aria-hidden="true"><path d="M0 91 H24 V7 H4 M11 1 L3 7 L11 13" stroke="currentColor" stroke-width="2" fill="none"/></svg></div><div class="arrow">↓</div>'+outer('L20–31',p.bottom)+'<p class="caption">'+p.desc+'</p></div></article>'
+}
+el('cards').innerHTML=plans.map(card).join('');
+function options(id,values,initial,render){
+ const buttons=values.map(v=>{const b=document.createElement('button');b.textContent=v;el(id).append(b);b.onclick=()=>select(v);return b});
+ function select(v){buttons.forEach((b,i)=>b.setAttribute('aria-pressed',values[i]===v));render(v)}select(initial);
+}
+const bands={'L00–15':[0,16],'L16–19':[16,20],'L20–31':[20,32]};
+options('ranges',Object.keys(bands),'L16–19',v=>{
+ const [a,b]=bands[v];let rows='';
+ for(let i=a;i<b;i++){const full=i%4===3;rows+='<tr><td>L'+i+'</td><td>'+(full?'全注意力':'線性')+'</td>'+Array.from({length:7},(_,j)=>j<4&&!full?'<td class="off">—</td>':inside(i)?'<td class="on">保留</td>':'<td class="remove">移除</td>').join('')+'</tr>'}
+ el('grid').innerHTML=rows;el('status').textContent=v+'　'+(inside(a)?'新版保留此段全部 16 組投影 LoRA。':'新版凍結此段，移除 '+(b-a)*4+' 組投影 LoRA。');
+});
+const ranks=[16,8,4],params=r=>165888*r+2;
+options('ranks',ranks,16,r=>{
+ const n=params(r),pct=100*n/plans[0].count;
+ el('rankLabel').textContent='新版 R'+r;el('count').textContent=fmt(n);el('bar').style.width=pct+'%';
+ el('saving').textContent='相較舊版減少 '+(100-pct).toFixed(2)+'% 的可訓練參數。';
+ el('rankTable').innerHTML=ranks.map(k=>'<tr class="'+(k===r?'focus':'')+'"><td>'+k+'</td><td>'+fmt(params(k))+'</td><td>'+(params(k)*4/1048576).toFixed(2)+' MiB</td></tr>').join('');
+ el('args').textContent=['python3 scripts/train_eval_occ4b_m1.py','  --mode train_eval_m1 --adapter-scope loop_only','  --loop-start 16 --loop-end 20 --lora-r '+r,'  --loop-rank 0 --loop-formula interp','  --eval-preset 120 --eval-kv both --eval-also-t1'].join(' '+String.fromCharCode(92,10));
+});
+options('depths',['T=1','T=2','T=3'],'T=2',v=>{
+ const t=Number(v.slice(-1));el('trace').innerHTML='<span>L00–15 →</span>'+Array.from({length:t},(_,i)=>'<b>F · 第 '+(i+1)+' 輪</b> →').join('')+'<span>L20–31</span>';
+ el('depthText').textContent=v+' 時，32 層模型共執行 '+(28+4*t)+' 次單層運算。'+(t===1?'略過兩個門控。':'門控更新 '+(t-1)+' 次，沒有複製權重。');
+});
+</script>
+</html>

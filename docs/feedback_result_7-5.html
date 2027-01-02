@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>07.5 · 四層共享循環 LoRA × Pool-8× 實測結果｜KC2 Lab</title>
+<style>
+*{box-sizing:border-box}html{scroll-padding-top:16px}
+body{margin:0;color:#211e19;background:#f5efe6;font:16px/1.7 system-ui,"PingFang TC","Noto Sans TC",sans-serif;font-variant-numeric:tabular-nums;--g:#11634e;--g2:#198267;--r:#a03f2c;--amb:#9a5b13;--line:#ddd5c7;--muted:#5c554c}
+main,nav{width:min(1160px,94%);margin:auto}
+nav,.row,.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+nav{border-bottom:1px solid #beb4a6;padding:18px 0;font-size:14px}
+a{color:var(--g);text-underline-offset:4px}nav a{color:inherit;text-decoration:none}nav a:hover{text-decoration:underline}
+header{padding:36px 0 24px}
+small,.tag,code,pre,.num,nav b,.badge{font:600 13px/1.55 ui-monospace,Menlo,monospace;letter-spacing:.03em}
+.tag{color:var(--r);letter-spacing:.08em}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(30px,4.6vw,52px);line-height:1.18;letter-spacing:-.035em;margin:12px 0}
+h1 em,.green{font-style:normal;color:var(--g)}.red{color:var(--r)}.amb{color:var(--amb)}
+header p{color:#534b42;max-width:860px;font-size:17px}
+section{margin-bottom:28px}
+h2{font-size:clamp(21px,2.8vw,28px);line-height:1.35;letter-spacing:-.02em;margin-bottom:12px}
+h2 span{color:var(--r);font:600 15px ui-monospace,Menlo,monospace;margin-right:10px}
+h3{font-size:18px;margin-bottom:8px}
+article,.box{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.box{padding:24px 26px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:22px}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.kpi .label{font-size:13px;color:var(--muted);font-weight:600}
+.kpi .val{font:700 clamp(24px,2.6vw,32px)/1.25 ui-monospace,Menlo,monospace;color:var(--g);margin:6px 0 4px}
+.kpi .sub{font-size:13px;color:#584f44;line-height:1.45}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.controls{justify-content:flex-start;gap:8px;margin:12px 0 16px}
+button{border:1px solid #aa9e8e;background:#fff;color:#211e19;cursor:pointer;border-radius:7px;padding:7px 14px;font:600 14px system-ui}
+button[aria-pressed=true]{background:#211e19;color:#fff;border-color:#211e19}
+button:hover{border-color:var(--g)}
+button:focus-visible,a:focus-visible{outline:3px solid #3465ba;outline-offset:2px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin:10px 0;font-size:14px}
+th,td{padding:9px 8px;text-align:right;border-bottom:1px solid #eae4da;white-space:nowrap}
+th{background:#faf6ef;color:#575048;font-size:12.5px;font-weight:700}
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+tr.hl{background:#edf8f3;font-weight:650}
+tr.base-row{background:#faf7f2}
+tr.divider td{border-top:2px solid #c7bdb0}
+.badge{display:inline-block;padding:2px 7px;border-radius:5px;font-size:11.5px;line-height:1.4}
+.b-ok{background:#e3f4ed;color:var(--g)}
+.b-warn{background:#fef3df;color:var(--amb)}
+.b-bad{background:#fbe9df;color:var(--r)}
+.b-neu{background:#f0ece5;color:#585046}
+.note,footer{font-size:13.5px;color:var(--muted)}
+.callout{background:#eaf6f1;border-left:3.5px solid var(--g);padding:14px 18px;margin-top:14px;border-radius:0 8px 8px 0;font-size:15px}
+.warnbox{background:#fdf5ea;border-left:3.5px solid var(--amb);padding:14px 18px;margin-top:14px;border-radius:0 8px 8px 0;font-size:14.5px}
+.meter-row{margin:10px 0}
+.meter-head{display:flex;justify-content:space-between;font-size:13.5px;margin-bottom:4px}
+.meter{background:#ece7de;height:11px;border-radius:4px;overflow:hidden}
+.meter div{height:100%;border-radius:4px;transition:width .25s ease}
+.paper{background:#fffcf7;border:1px solid var(--line);border-radius:10px;padding:14px}
+.ci-wrap{display:flex;align-items:center;gap:10px;min-width:190px}
+.ci-track{position:relative;flex:1;height:12px;background:#efeae0;border-radius:6px}
+.ci-zero{position:absolute;top:-2px;bottom:-2px;width:1.5px;background:#786f64}
+.ci-bar{position:absolute;top:3px;height:6px;border-radius:3px}
+.ci-dot{position:absolute;top:1px;width:10px;height:10px;border-radius:50%;transform:translateX(-50%)}
+.claim-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+.claim-card{background:#faf8f3;border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+.claim-card h4{margin:0 0 8px;font-size:14px;color:var(--g);font-family:ui-monospace,Menlo,monospace}
+.claim-card p{font-size:14.5px;line-height:1.65;color:#2b2620}
+.arch-grid{display:grid;grid-template-columns:1.45fr 1fr;gap:18px;align-items:start}
+.arch-panel{background:#fffcf7;background-image:linear-gradient(#eee9e080 1px,transparent 1px),linear-gradient(90deg,#eee9e080 1px,transparent 1px);background-size:20px 20px;border:1px solid var(--line);border-radius:12px;padding:16px}
+.arch-toggle-group{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0 14px;padding:10px 14px;background:#faf6ef;border:1px solid var(--line);border-radius:10px}
+.arch-toggle-group .grp{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.arch-toggle-group .grp strong{font-size:13px;color:#534b42;margin-right:2px}
+.arch-toggle-group button{padding:5px 11px;font-size:13px}
+.arch-toggle-group button:disabled{opacity:.42;cursor:not-allowed;border-color:#ccc5b9}
+.arch-readout{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.arch-stat{background:#faf8f3;border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.arch-stat .k{font-size:12px;color:var(--muted);font-weight:600}
+.arch-stat .v{font:700 20px/1.3 ui-monospace,Menlo,monospace;color:#211e19;margin-top:2px}
+.arch-stat .v.green{color:var(--g)}
+.arch-stat .v.amb{color:var(--amb)}
+.arch-legend{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:#584f44}
+.arch-legend span{display:inline-flex;align-items:center;gap:5px}
+.arch-legend i{display:inline-block;width:11px;height:11px;border-radius:3px}
+ul,ol{margin:10px 0 0;padding-left:20px}li+li{margin-top:7px}
+footer{padding:6px 0 42px;line-height:1.7}
+@media(max-width:900px){.kpis{grid-template-columns:repeat(2,1fr)}.pair,.grid3,.claim-grid,.arch-grid{grid-template-columns:1fr}}
+@media(max-width:560px){.kpis{grid-template-columns:1fr}.box{padding:16px}}
+@media print{body{background:#fff;font-size:12px}nav,.controls{display:none}.box,.kpi{break-inside:avoid}}
+</style>
+
+<nav>
+  <b>KC2 LAB　/　EXP 07.5</b>
+  <div class="row">
+    <a href="#arch">可插拔架構圖</a>
+    <a href="#pareto">Pareto 前緣</a>
+    <a href="#master">完整對照總表</a>
+    <a href="#stats">統計顯著性</a>
+    <a href="#forensics">T=2 vs T=3 鑑識</a>
+    <a href="#boundary">宣稱邊界</a>
+  </div>
+</nav>
+
+<main>
+<header>
+  <div class="tag">OCC-4B (QWEN3.5 HYBRID 3:1)　/　EXPERIMENT 07.5 · WAVE 1 + T=3 實測報告</div>
+  <h1>省下 <em>73.9%</em> 活躍解碼 KV，總分 <em>55.12</em> 與原版無損打平</h1>
+  <p>在 <code>occ-ai/OCC-4B</code> 上實測四層共享循環 LoRA（僅 <code>L16–19</code>、<code>Rank 8</code>、<code>loop_rank=0</code>、<code>1,327,106</code> 可訓練參數、<code>4.8 MB</code> checkpoint），搭配 <code>per_pass</code> 獨立狀態與 <code>mean</code> 路由。同一份權重免重訓調升深度 <code>T=1 → 2 → 3</code>，在 120 題 Sealed Benchmark 上於 Pool-8× 壓縮下單調攀升 <b>49.62 → 52.42 → 55.12</b>，並首度取得達 95% 統計顯著的雙支柱交互作用 <b>I = +5.34</b>。</p>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="label">M1_4L R8 (T=3) + Pool-8×</div>
+      <div class="val">55.12</div>
+      <div class="sub">vs 原版 Full <code>55.12</code>（<b>+0.00 無損</b>）<br>vs 原版 Pool <code>51.41</code>（<b>+3.71</b>）</div>
+    </div>
+    <div class="kpi">
+      <div class="label">真實總活躍 KV 節省</div>
+      <div class="val">73.9%</div>
+      <div class="sub"><b>3.83×</b> 減量（<code>35,251 → 9,197</code> 槽位）<br>10 streams · 推論峰值 <code>4.39 GB</code></div>
+    </div>
+    <div class="kpi">
+      <div class="label">A × B 交互作用指標 I</div>
+      <div class="val">+5.34*</div>
+      <div class="sub">95% CI <code>[+0.18, +10.57]</code>（<code>p&lt;0.05</code>）<br>同權重對比 <code>I = +5.43*</code></div>
+    </div>
+    <div class="kpi">
+      <div class="label">額外權重體積 / 參數量</div>
+      <div class="val">4.8 MB</div>
+      <div class="sub"><code>1,327,106</code> 參數（較 32 層 <b>-93.7%</b>）<br><code>tanh(α)=+0.136</code> · <code>tanh(β)=-0.324</code></div>
+    </div>
+  </div>
+</header>
+
+<section class="box" id="arch">
+  <h2><span>01</span>可插拔網路架構圖（LoRA 開關 × 循環深度 T × Pool-8× KV）</h2>
+  <p class="note">點擊下方開關即時切換 <b>L16–19 四層共享 LoRA（4.8 MB）</b>、<b>推論循環深度 T</b> 與 <b>Pool-8× 壓縮 KV</b>，觀察訊號路徑、KV Streams 數量與右側對應的 <b>120 題實測數據</b>。</p>
+
+  <div class="arch-toggle-group" role="group" aria-label="架構開關控制">
+    <div class="grp">
+      <strong>4 層 LoRA (L16–19)</strong>
+      <button id="btnLoraOff" type="button">OFF（原廠凍結）</button>
+      <button id="btnLoraOn" type="button">ON（+4.8 MB）</button>
+    </div>
+    <div class="grp">
+      <strong>循環深度</strong>
+      <button id="btnT1" type="button">T=1</button>
+      <button id="btnT2" type="button">T=2</button>
+      <button id="btnT3" type="button">T=3</button>
+    </div>
+    <div class="grp">
+      <strong>KV 模式</strong>
+      <button id="btnKvFull" type="button">Full KV</button>
+      <button id="btnKvPool" type="button">Pool-8× Loop-2</button>
+    </div>
+  </div>
+
+  <div class="arch-grid">
+    <div class="arch-panel">
+      <svg id="archSvg" viewBox="0 0 640 490" width="100%" role="img" aria-label="Interactive OCC-4B pluggable 4-layer Loop-LoRA and Pool-8x KV network diagram"></svg>
+      <div class="arch-legend">
+        <span><i style="background:#e9e5de;border:1px solid #bdb6aa"></i>凍結原廠層（0 LoRA）</span>
+        <span><i style="background:#d8f1e6;border:1px solid #11634e"></i>啟用 4 層共享 LoRA（僅 L16–19）</span>
+        <span><i style="background:#211e19"></i>入口 β（頂端）/ 出口 α（底端）</span>
+        <span><i style="background:#fdf1df;border:1px solid #c57b27"></i>Pool-8× 覆蓋全模型全部 8 層 Full-Attn</span>
+      </div>
+    </div>
+
+    <div>
+      <h3 id="archTitle" style="margin-bottom:6px"></h3>
+      <p id="archDesc" class="note" style="font-size:14px;color:#4a433b"></p>
+      <div class="arch-readout">
+        <div class="arch-stat"><div class="k">120 題 Macro 總分</div><div id="asScore" class="v green"></div></div>
+        <div class="arch-stat"><div class="k">相對原版 Full (55.12)</div><div id="asDiff" class="v"></div></div>
+        <div class="arch-stat"><div class="k">活躍 KV 佔比 / 總節省</div><div id="asKv" class="v"></div></div>
+        <div class="arch-stat"><div class="k">Full-Attn KV Streams</div><div id="asStreams" class="v"></div></div>
+        <div class="arch-stat"><div class="k">可訓練參數 / 檔案</div><div id="asParams" class="v"></div></div>
+        <div class="arch-stat"><div class="k">平均 E2E 延遲 (T4)</div><div id="asMs" class="v"></div></div>
+      </div>
+      <div class="callout" id="archTakeaway" style="margin-top:12px;font-size:14px"></div>
+    </div>
+  </div>
+</section>
+
+<section class="pair" id="pareto">
+  <article class="box">
+    <h2><span>02</span>同權重深度切換（免重訓）</h2>
+    <p class="note">載入完全同一份 4.8 MB 權重（32/32 LoRA 張量逐一核對零漂移），僅調整推論循環次數 T。</p>
+    <div class="controls" id="depthBtns" aria-label="選擇推論深度"></div>
+    <div id="depthSummary"></div>
+    <div class="meter-row">
+      <div class="meter-head"><span>Full KV 分數（原版基準 55.12）</span><b id="mFullVal" class="num"></b></div>
+      <div class="meter"><div id="mFullBar" style="background:#5a5248"></div></div>
+    </div>
+    <div class="meter-row">
+      <div class="meter-head"><span>Pool-8× 分數（原版 Pool 51.41）</span><b id="mPoolVal" class="num green"></b></div>
+      <div class="meter"><div id="mPoolBar" style="background:#11634e"></div></div>
+    </div>
+    <div class="meter-row">
+      <div class="meter-head"><span>Pool-8× 活躍 KV 佔比（相對原版 Full 8-stream）</span><b id="mKvVal" class="num"></b></div>
+      <div class="meter"><div id="mKvBar" style="background:#c57b27"></div></div>
+    </div>
+    <div class="callout" id="depthNote"></div>
+  </article>
+
+  <article class="box">
+    <h2><span>03</span>Pareto 前緣：活躍 KV 佔比 vs 120 題準確度</h2>
+    <p class="note">越往左上（KV 佔比越低、分數越高）代表效率邊界越優。點位皆為 120 題實測值。</p>
+    <div class="paper" style="margin-top:12px">
+      <svg id="paretoSvg" viewBox="0 0 520 300" width="100%" role="img" aria-label="Active KV ratio vs 120-task Macro accuracy scatter plot"></svg>
+    </div>
+    <p class="note" style="margin-top:10px">原版模型面臨兩難：要 <b>55.12</b> 必須吃滿 <b>100%</b> 活躍 KV；壓到 <b>20.9%</b> 則掉至 <b>51.41</b>。新版 4 層 <code>M1_R8</code> 在 <code>T=2</code>（23.5% KV → 52.42）與 <code>T=3</code>（26.1% KV → 55.12）直接將 Pareto 前緣向外推移。</p>
+  </article>
+</section>
+
+<section class="box" id="master">
+  <h2><span>04</span>Original vs. Ours 準確度 × KV 效率完整總表（120 題）</h2>
+  <p class="note">全部 14 組 120 題實測結果（統一資料集 <code>public_longctx_eval_120.jsonl.gz</code>）。支援即時篩選不同 KV 模式與家族。</p>
+  <div class="controls" id="tableFilters" aria-label="篩選實驗組別"></div>
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>KV 模式</th>
+          <th>模型組別</th>
+          <th>可訓參數</th>
+          <th>HotpotQA</th>
+          <th>MultiFieldQA</th>
+          <th>BABILong</th>
+          <th>RepoBench</th>
+          <th>Macro 總分</th>
+          <th>vs 原版 Full</th>
+          <th>Streams</th>
+          <th>活躍 KV 槽位</th>
+          <th>真實總 KV 節省</th>
+          <th>延遲 (ms)</th>
+        </tr>
+      </thead>
+      <tbody id="masterBody"></tbody>
+    </table>
+  </div>
+  <p class="note" style="margin-top:8px">
+    * 舊版 4 組（Base、Ref_T1 32L、M1_all 32L）採 <code>shared</code> cache（8 streams）且早期 JSON 未直接寫入 <code>avg_active_kv_slots</code>，標記 <code>~</code> 者係依逐題實測 <code>n_ctx / comp_x × 8</code> 還原（與新版 <code>T=1</code> 實測 <code>7,357</code> 誤差 &lt;0.07%）。單流壓縮比於所有 Pool-8× 組別均為 <code>4.74×–4.75×</code>；活躍 KV 槽位僅計解碼階段 full-attention KV，不含 <code>O(1)</code> 線性注意力狀態與離線 Tier-2 拷貝。
+  </p>
+</section>
+
+<section class="box" id="stats">
+  <h2><span>05</span>114-Cluster 分層配對 Bootstrap 統計檢定（10,000 次）</h2>
+  <p class="note">依 4 個子任務分層、以文件指紋聚類為 114 個獨立文件群組（避免共享 Context 高估顯著性），並於新版三組嚴格驗證 <code>task_sha256</code> 與 <code>dataset_sha256</code> 完全一致。</p>
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>檢定項目</th>
+          <th>物理意義</th>
+          <th>差值</th>
+          <th>95% CI</th>
+          <th style="text-align:center">信賴區間視覺化（虛線為 0）</th>
+          <th>顯著</th>
+          <th>勝 / 平 / 負</th>
+        </tr>
+      </thead>
+      <tbody id="ciBody"></tbody>
+    </table>
+  </div>
+  <div class="callout">
+    <b>訓練閘門軌跡驗證（<code>loop_rank=0</code>，40 steps，160 抽樣筆數）</b>：拿掉 <code>loop_down/up</code> 額外低秩分支後，兩個純量門控反而開得更乾淨——<code>tanh(α)</code> 由 <code>0.005 → 0.069 → 0.115 → 0.124 → +0.1359</code> 單調上升，<code>tanh(β)</code> 由 <code>0.0 → -0.118 → -0.243 → -0.308 → -0.3241</code> 單調加深，重現 U-Net 錨點機制。
+  </div>
+</section>
+
+<section class="box" id="forensics">
+  <h2><span>06</span>逐題鑑識：為何 <code>T=2 → T=3</code> 壓縮落差由 <code>-3.08</code> 縮窄至 <code>-1.17</code>？</h2>
+  <p>兩組使用<b>完全同一份 4.8 MB 權重</b>，唯一差異為推論深度由 <code>T=2</code> 調為 <code>T=3</code>。在 <code>per_pass</code> 架構下，第 3 輪除增加中層潛在精煉外，也使 <code>L19</code> 獨立 KV stream 由 2 條增為 3 條（全模型 9 → 10 條，槽位 +11.1%），且後段路由層 <code>L23 / L27</code> 收到的是經 <code>T=3</code> 精煉後的 Query 隱狀態。逐題拆解 <code>Δ(Pool − Full) = +1.91</code>（由 <code>ΔPool +2.70</code> 減 <code>ΔFull +0.79</code>）後，可見兩個截然不同的機制：</p>
+
+  <div class="scroll" style="margin-top:12px">
+    <table>
+      <thead>
+        <tr>
+          <th>子任務（各 30 題）</th>
+          <th>T=1 落差</th>
+          <th>T=2 落差</th>
+          <th>T=3 落差</th>
+          <th>T2→T3 落差變化</th>
+          <th style="text-align:left">逐題鑑識結論</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="hl">
+          <td>BABILong-4K</td>
+          <td>-10.00</td>
+          <td>-3.33</td>
+          <td class="green">+3.33</td>
+          <td class="green">+6.66</td>
+          <td style="text-align:left;white-space:normal"><b>真實的雙支柱補償</b>：Pool 多對 4 題、0 題錯（<code>+13.33</code>），多於 Full 的 +2 題（<code>+6.67</code>）。<code>qa2_11/12/18/23</code> 在 T=2 被干擾詞帶偏（如 <code>Mullion</code>、<code>Edinburgh</code>），T=3 全部修正為正確房間。</td>
+        </tr>
+        <tr>
+          <td>HotpotQA</td>
+          <td>-3.88</td>
+          <td>+0.49</td>
+          <td class="amb">+4.17</td>
+          <td class="amb">+3.68</td>
+          <td style="text-align:left;white-space:normal"><b>誠實警訊（非 Pool 暴漲）</b>：Pool 僅微升 <code>+0.39</code>，主因是 Full 在未訓練過的 T=3 出現過度細化掉分（<code>-3.29</code>，如 <code>hotpotqa_07</code> 由 <code>Long Island</code> 變 <code>Jones Beach Island</code>、<code>hotpotqa_09</code> 由 <code>Italy</code> 變 <code>Dolomites</code>）。</td>
+        </tr>
+        <tr>
+          <td>MultiFieldQA</td>
+          <td>-2.02</td>
+          <td>-0.42</td>
+          <td>-2.17</td>
+          <td class="red">-1.75</td>
+          <td style="text-align:left;white-space:normal">Full 續升至 <code>65.25</code>，Pool 略降至 <code>63.08</code>，落差未縮窄。</td>
+        </tr>
+        <tr>
+          <td>RepoBench-P</td>
+          <td>-10.51</td>
+          <td>-9.08</td>
+          <td>-10.01</td>
+          <td class="red">-0.93</td>
+          <td style="text-align:left;white-space:normal">Full 與 Pool 幾乎同步微降，精確符號補全的壓縮瓶頸維持約 -10 分。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="warnbox">
+    <b>工程啟示</b>：<code>T=3</code> 的外推同時顯示了「多跳檢索大幅受惠」與「Full KV 偶發過度細化」兩種現象。若下一輪在訓練期採 <code>T∈{2, 3}</code> 混合深度訓練，預期可保留 <code>BABILong</code> 增益並消除 <code>HotpotQA</code> Full 外推偏移。
+  </div>
+</section>
+
+<section class="box" id="boundary">
+  <h2><span>07</span>「省 ~74% KV 且準確度相同」的嚴謹邊界與後續計畫</h2>
+  <p>要在技術報告或對外發表中使用「省下 ~74% KV 且整體準確度與原版相同」這項宣稱，必須同時揭露以下 4 個邊界條件，確保經得起同行審查：</p>
+  <ol>
+    <li><b>活躍解碼 KV ≠ 總儲存空間</b>：<code>73.9%</code>（<code>3.83×</code>）係指解碼階段 GPU 實際讀取與計算之 full-attention 活躍 KV 槽位（<code>35,251 → 9,197</code>）；離線 Tier-2 完整 KV 拷貝（Host RAM/SSD）與 24 層 <code>O(1)</code> linear-attention 狀態並未計入該減幅。</li>
+    <li><b>Macro 整體打平 ≠ 四任務均勻無損</b>：<code>55.12 = 55.12</code> 係由 <code>BABILong (+10.00)</code>、<code>MultiFieldQA (+2.17)</code>、<code>HotpotQA (+0.19)</code> 抵銷 <code>RepoBench-P (-12.38)</code> 之結果；精確程式碼補全仍是當前 Pool-8× 的主要壓縮弱點。</li>
+    <li><b>以中層推論算力換取 KV 頻寬</b>：在 T4 4-bit 短輸出下，<code>T=3</code> 延遲為 <code>1,740 ms</code>（原版 Full <code>1,316 ms</code>，<code>+32%</code>）；本質屬 Test-Time Compute ↔ Active KV Memory 的 Pareto 交換（長上下文／長輸出或原生 BF16 GPU 上速度拐點更優）。</li>
+    <li><b>120 題屬 Historical Benchmark</b>：本包與訓練集零重疊，但與早期 48 題 Dev Set 共有 15 題交集，且 <code>T=3</code> 為觀察後選定。升級為完全無選型偏差之最終宣稱前，需將同一份 <code>4.8 MB</code> 權重免重訓驗證於全新、文件去重的獨立 Final Test Set。</li>
+  </ol>
+
+  <div class="claim-grid">
+    <div class="claim-card">
+      <h4>READY-TO-USE CLAIM · 中文標準版</h4>
+      <p>僅附加 <b>4.8 MB（1.33M 參數）</b>四層共享循環 LoRA 並於推論期切換至 <code>T=3</code>，在 120 題長上下文評測上可<b>節省 73.9%（3.83×）解碼活躍 KV 槽位</b>，同時達成與未壓縮原版模型<b>完全相同的整體 Macro 分數（55.12 vs. 55.12）</b>（多跳推理 BABILong 反超 +10.0，程式碼精確補全 RepoBench 仍為主要壓縮弱點）。</p>
+    </div>
+    <div class="claim-card">
+      <h4>READY-TO-USE CLAIM · ENGLISH</h4>
+      <p>With only a <b>4.8 MB (1.33M-param)</b> 4-layer shared Loop-LoRA evaluated at <code>T=3</code>, our method cuts <b>active decoding full-attention KV slots by 73.9% (3.83×)</b> while matching the uncompressed base model's <b>exact overall macro accuracy (55.12 vs. 55.12)</b> on 120 long-context tasks (+10.0 on multi-hop BABILong; verbatim code completion remains the primary compression gap).</p>
+    </div>
+  </div>
+
+  <h3 style="margin-top:20px">下一步驗證清單（Wave 2 / Wave 3）</h3>
+  <ul>
+    <li><b>Exp 7.5-D（免重訓消融）</b>：載入同一份 <code>M1_4L R8</code> 權重，於 48 題 Dev Set 比較 <code>--loop-cache shared --route-reduce sum</code> 與預設 <code>per_pass + mean</code>，分離「獨立狀態」與「循環深度」各自貢獻。</li>
+    <li><b>Exp 7.5-E（Rank 縮放）</b>：補跑 <code>R4</code>（<code>0.66M</code>）與 <code>R16</code>（<code>2.65M</code>）配對組，繪製完整參數量縮放曲線。</li>
+    <li><b>Exp 7.5-F（獨立泛化終測）</b>：確認 HotpotQA 長度門檻後重建零重疊獨立測試集，免重訓驗證 <code>M1_4L R8</code>（<code>T=1/2/3</code>）與 <code>Base</code>。</li>
+    <li><b>Exp 7.6（混合深度 + 程式碼保真探索）</b>：嘗試 <code>T∈{2,3}</code> 混合深度訓練，並針對 RepoBench 補做 Oracle 區塊檢索診斷以定位 <code>-10</code> 分落差究竟來自路由漏檢或池化失真。</li>
+  </ul>
+</section>
+
+<footer>
+  <b>實測檔案來源（<code>artifacts/e2e_eval/</code>）</b>：
+  <code>exp07_phase1_base_120.json</code>、<code>exp07_phase2_ref_t1_120.json</code>、<code>e2e_120_ref_t1_interp_full_only.json</code>、<code>e2e_120_m1_all_interp_both.json</code>、<code>e2e_120_ref_loop_only_r8_lr0_interp_both_per_pass_mean.json</code>、<code>e2e_120_m1_loop_only_r8_lr0_interp_both_per_pass_mean.json</code>、<code>eval_saved_ckpt_e2e_120_m1_loop_only_r8_lr0_interp_both_per_pass_mean_p120_T3_both_per_pass_mean.json</code>、<code>exp075_wave1_r8_matrix_analysis.json</code>。<br>
+  <b>執行環境與統計工具</b>：Google Colab Tesla T4（4-bit 量化，<code>US$0</code>，所有 session 已終止確認為 0 台）；統計分析由 <code>scripts/analyze_exp07_matrix.py</code> 以 114 文件群組、10,000 次分層 Bootstrap 產生。
+</footer>
+</main>
+
+<script>
+const el = id => document.getElementById(id);
+
+// 0. Interactive Pluggable Network Architecture Diagram (LoRA ON/OFF x T=1/2/3 x Full/Pool-8x)
+const archMatrix = {
+  'off_1_full': {
+    title: 'Original Base · 原廠凍結 OCC-4B（Full KV）',
+    desc: '所有 32 層原廠權重 100% 凍結，不掛載任何 LoRA 與循環門控；8 層 Full-Attention 皆保留完整未壓縮 KV。',
+    score: 55.12, kvPct: '100.0%', kvX: '1.00×', streams: '8 條（L19×1）', params: '0 / 0 MB', ms: '1,316 ms',
+    takeaway: '基準線：完整保留 35,251 活躍 KV 槽位（100%），得到 Macro 55.12（BABILong 40.00 / RepoBench 64.86）。'
+  },
+  'off_1_pool': {
+    title: 'Original Base + Pool-8×（純 Pillar B 壓縮）',
+    desc: '原廠凍結模型直接套用 Pool-8× Two-Tier KV + Loop-1 路由（L7,11,15,19,23,27）與 Top-k 精確拼回。',
+    score: 51.41, kvPct: '20.9%', kvX: '4.79×', streams: '8 條（L19×1）', params: '0 / 0 MB', ms: '1,461 ms',
+    takeaway: '省下 79.1% 活躍 KV（4.79×），但無循環補償時整體掉分 -3.71（55.12 → 51.41）。'
+  },
+  'on_1_full': {
+    title: 'M1_4L R8 (LoRA ON · T=1 單次通過) · Full KV',
+    desc: '僅在 L16–19 啟用 16 組共享 LoRA（R8, 1.33M 參數），外層 L00–15 與 L20–31 維持凍結；T=1 略過 α/β 循環更新。',
+    score: 56.22, kvPct: '100.0%', kvX: '1.00×', streams: '8 條（L19×1）', params: '1.33M+2 / 4.8 MB', ms: '1,221 ms',
+    takeaway: '拿掉外層 28 層 LoRA 後零遺忘，Full KV 反而較原版顯著提升 +1.10*（56.22 vs 55.12）。'
+  },
+  'on_1_pool': {
+    title: 'M1_4L R8 (LoRA ON · T=1 單次通過) + Pool-8×',
+    desc: '同一份 4.8 MB 權重關閉循環（T=1），僅靠單次通過面對 Pool-8× 壓縮 KV。',
+    score: 49.62, kvPct: '20.9%', kvX: '4.79×', streams: '8 條（L19×1）', params: '1.33M+2 / 4.8 MB', ms: '1,270 ms',
+    takeaway: '關閉循環時（T=1），Pool-8× 落差達 -6.60（BABILong 30.00），凸顯單靠靜態 LoRA 無法補回 KV 壓縮損失。'
+  },
+  'on_2_full': {
+    title: 'M1_4L R8 (LoRA ON · T=2 循環) · Full KV',
+    desc: 'L16–19 經由門控 α (+0.136) 與 β (-0.324) 重跑第 2 輪（共享同一組 16 對 LoRA）；per_pass 讓 L19 擁有 2 條獨立 KV。',
+    score: 55.50, kvPct: '112.5%', kvX: '0.89×', streams: '9 條（L19×2）', params: '1.33M+2 / 4.8 MB', ms: '1,400 ms',
+    takeaway: '仍高於原版 Full（+0.38）；Full 模式下每多一輪會增加 1 條 L19 KV（+12.5%），因此循環深度最適合與 Pool-8× 搭配。'
+  },
+  'on_2_pool': {
+    title: 'M1_4L R8 (LoRA ON · T=2 循環) + Pool-8×',
+    desc: '訓練深度 T=2 搭配 Pool-8×：L19 的 2 輪路由取平均（mean），L23/27 接收經 T=2 精煉的 Query 進行 Top-k 區塊拼回。',
+    score: 52.42, kvPct: '23.5%', kvX: '4.26×', streams: '9 條（L19×2）', params: '1.33M+2 / 4.8 MB', ms: '1,463 ms',
+    takeaway: '同權重開啟 T=2 即顯著回升 +2.79*（95% CI [+0.35, +5.84]），已超越原版 Pool（51.41）+1.01，延遲幾乎持平（1,463 ms）。'
+  },
+  'on_3_full': {
+    title: 'M1_4L R8 (LoRA ON · T=3 外推) · Full KV',
+    desc: '免重訓外推至 T=3：L16–19 共享同一組 LoRA 與 α/β 連續精煉 3 輪，L19 具 3 條獨立 per_pass KV。',
+    score: 56.29, kvPct: '125.0%', kvX: '0.80×', streams: '10 條（L19×3）', params: '1.33M+2 / 4.8 MB', ms: '1,653 ms',
+    takeaway: '120 題 Full KV 最高分（56.29，MultiFieldQA 65.25 / BABILong 46.67），但活躍 KV 為原版 125%。'
+  },
+  'on_3_pool': {
+    title: 'M1_4L R8 (LoRA ON · T=3 外推) + Pool-8× 🏆',
+    desc: '最佳 Pareto 平衡點：4.8 MB 四層共享 LoRA 外推至 T=3，搭配 Pool-8× 壓縮與 per_pass (10 streams) + mean 路由。',
+    score: 55.12, kvPct: '26.1%', kvX: '3.83×', streams: '10 條（L19×3）', params: '1.33M+2 / 4.8 MB', ms: '1,740 ms',
+    takeaway: '節省 73.9%（3.83×）活躍解碼 KV，Macro 55.12 與未壓縮原版 Full 100% 打平！交互作用 I = +5.34* 達 95% 統計顯著，BABILong 衝至 50.00。'
+  }
+};
+
+const archState = { lora: true, t: 3, kv: 'pool' };
+
+function renderArch() {
+  const effectiveT = archState.lora ? archState.t : 1;
+  const key = `${archState.lora ? 'on' : 'off'}_${effectiveT}_${archState.kv}`;
+  const info = archMatrix[key];
+
+  el('btnLoraOff').setAttribute('aria-pressed', !archState.lora);
+  el('btnLoraOn').setAttribute('aria-pressed', archState.lora);
+  [1, 2, 3].forEach(k => {
+    const b = el('btnT' + k);
+    b.disabled = !archState.lora && k > 1;
+    b.setAttribute('aria-pressed', effectiveT === k);
+  });
+  el('btnKvFull').setAttribute('aria-pressed', archState.kv === 'full');
+  el('btnKvPool').setAttribute('aria-pressed', archState.kv === 'pool');
+
+  const diff = info.score - 55.12;
+  el('archTitle').textContent = info.title;
+  el('archDesc').textContent = info.desc;
+  el('asScore').textContent = info.score.toFixed(2);
+  el('asDiff').textContent = (diff >= 0 ? '+' : '') + diff.toFixed(2);
+  el('asDiff').className = 'v ' + (diff >= 0 ? 'green' : 'amb');
+  el('asKv').textContent = `${info.kvPct} (${info.kvX})`;
+  el('asKv').className = 'v ' + (archState.kv === 'pool' ? 'green' : '');
+  el('asStreams').textContent = info.streams;
+  el('asParams').textContent = info.params;
+  el('asMs').textContent = info.ms;
+  el('archTakeaway').textContent = info.takeaway;
+
+  // Draw clean interactive SVG network diagram
+  const on = archState.lora;
+  const pool = archState.kv === 'pool';
+  const fillMid = on ? '#dff4eb' : '#f1eee8';
+  const strokeMid = on ? '#11634e' : '#b7afa3';
+  const textMid = on ? '#0e5240' : '#5e574e';
+  const l19Extra = effectiveT - 1;
+  const kvFill = pool ? '#11634e' : '#7b7164';
+  const kvLabel = pool ? `Pool-8× 壓縮 KV (${info.kvPct})` : `Full FP16 KV (${info.kvPct})`;
+
+  let svg = `<defs>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#11634e"/></marker>
+    <marker id="arrN" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#6d6458"/></marker>
+    <marker id="arrA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#b76b1a"/></marker>
+  </defs>`;
+
+  // Input x -> L00-15 (Frozen)
+  svg += `<rect x="24" y="12" width="388" height="46" rx="9" fill="#efeae2" stroke="${pool ? '#c57b27' : '#c3bbb0'}" stroke-width="${pool ? 1.5 : 1.3}"/>
+    <text x="40" y="32" font-size="13" font-weight="700" fill="#4f4840" font-family="ui-monospace,Menlo,monospace">L00–L15（16 層凍結底座）</text>
+    <text x="40" y="49" font-size="11.2" fill="${pool ? '#8e4f0e' : '#6f675d'}">${pool ? '0 個 LoRA · 其中 L3, L7, L11, L15 皆套用 Pool-8× 壓縮' : '12× Linear + 4× Full (L3,7,11,15) · 0 個 LoRA'}</text>
+    <line x1="218" y1="58" x2="218" y2="82" stroke="#6d6458" stroke-width="1.8" marker-end="url(#arrN)"/>
+    <text x="228" y="74" font-size="11.5" font-family="ui-monospace,Menlo,monospace" fill="#5e574e">h_in（錨點輸入）</text>`;
+
+  // Middle Recurrent Block Box L16-19 (Beta on TOP entry, Alpha on BOTTOM exit)
+  svg += `<rect x="18" y="86" width="400" height="278" rx="12" fill="${on ? '#f4fbf7' : '#f8f6f2'}" stroke="${on ? '#198267' : '#bbb3a7'}" stroke-width="1.7" stroke-dasharray="${on && effectiveT > 1 ? '6 4' : '3 3'}"/>
+    <text x="32" y="106" font-size="12" font-weight="700" fill="${textMid}" font-family="ui-monospace,Menlo,monospace">${on ? 'L16–L19 四層共享循環區塊 · LoRA ON (R8, 16 組)' : 'L16–L19 中段區塊 · LoRA OFF（原廠凍結）'}</text>`;
+
+  // TOP Gate: Beta (Entry Skip-Anchor Mixer before L16)
+  const gateActive = on && effectiveT > 1;
+  const gateBg = gateActive ? '#211e19' : '#d5cfc5';
+  const gateFg = gateActive ? '#ffffff' : '#655d53';
+  const betaTxt = !on
+    ? '入口 β 關閉（原廠無循環，直接進入 L16）'
+    : effectiveT === 1
+      ? '入口 β 旁路（T=1 單次通過：z = h_in）'
+      : '頂端入口 β：z = h_cur + tanh(β)·h_in（β = -0.324）';
+  svg += `<rect x="30" y="114" width="376" height="28" rx="7" fill="${gateBg}"/>
+    <text x="218" y="132" text-anchor="middle" font-size="11.2" font-weight="600" fill="${gateFg}" font-family="ui-monospace,Menlo,monospace">${betaTxt}</text>`;
+
+  // 4 Individual Layers inside L16-19
+  const midLayers = [
+    {y: 150, id: 'L16', kind: 'Linear (GatedDeltaNet)', proj: 'gate / up / down (3 組)'},
+    {y: 188, id: 'L17', kind: 'Linear (GatedDeltaNet)', proj: 'gate / up / down (3 組)'},
+    {y: 226, id: 'L18', kind: 'Linear (GatedDeltaNet)', proj: 'gate / up / down (3 組)'},
+    {y: 264, id: 'L19', kind: 'Full Attention (Gated)', proj: 'q/k/v/o + gate/up/down (7 組)'}
+  ];
+  midLayers.forEach((l, idx) => {
+    const isFull = idx === 3;
+    svg += `<rect x="30" y="${l.y}" width="376" height="31" rx="7" fill="${fillMid}" stroke="${strokeMid}" stroke-width="${isFull ? 1.6 : 1.1}"/>
+      <text x="42" y="${l.y+19.5}" font-size="12.5" font-weight="700" fill="${textMid}" font-family="ui-monospace,Menlo,monospace">${l.id}</text>
+      <text x="76" y="${l.y+19.5}" font-size="11.5" fill="${textMid}">${l.kind}</text>`;
+    if (on) {
+      svg += `<rect x="234" y="${l.y+5.5}" width="164" height="20" rx="5" fill="#11634e"/>
+        <text x="316" y="${l.y+19}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#fff" font-family="ui-monospace,Menlo,monospace">+LoRA: ${l.proj}</text>`;
+    } else {
+      svg += `<rect x="262" y="${l.y+5.5}" width="136" height="20" rx="5" fill="#ddd7cd"/>
+        <text x="330" y="${l.y+19}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#6b6359" font-family="ui-monospace,Menlo,monospace">LoRA OFF（已旁路）</text>`;
+    }
+  });
+
+  // BOTTOM Gate: Alpha (Exit Interpolation Gate after L19)
+  const alphaTxt = !on
+    ? '出口 α 關閉（原廠無循環，固定 T=1）'
+    : effectiveT === 1
+      ? '出口 α 旁路（T=1 直接輸出 h₁）'
+      : `底端出口 α：h ← h + tanh(α)·(F(z)−h)（α=+0.136 · T=${effectiveT}）`;
+  svg += `<rect x="30" y="324" width="376" height="28" rx="7" fill="${gateBg}"/>
+    <text x="218" y="342" text-anchor="middle" font-size="11.2" font-weight="600" fill="${gateFg}" font-family="ui-monospace,Menlo,monospace">${alphaTxt}</text>`;
+  // Small connector arrow from L19 to Alpha bar
+  svg += `<line x1="218" y1="295" x2="218" y2="322" stroke="${on ? '#11634e' : '#6d6458'}" stroke-width="1.5" marker-end="url(#${on ? 'arrG' : 'arrN'})"/>
+    <text x="226" y="313" font-size="10.5" font-family="ui-monospace,Menlo,monospace" fill="${textMid}">F(z)</text>`;
+
+  // Recurrent Loop Arrows: from Bottom Alpha exit back up to TOP Beta entry!
+  if (gateActive) {
+    svg += `<path d="M406 338 H446 V128 H408" fill="none" stroke="#11634e" stroke-width="2.2" marker-end="url(#arrG)"/>
+      <rect x="424" y="206" width="56" height="46" rx="7" fill="#e3f4ed" stroke="#11634e" stroke-width="1.2"/>
+      <text x="452" y="225" text-anchor="middle" font-size="11.5" font-weight="700" fill="#11634e" font-family="ui-monospace,Menlo,monospace">Loop ×${effectiveT}</text>
+      <text x="452" y="241" text-anchor="middle" font-size="10" fill="#11634e">回頂端 β</text>`;
+    if (effectiveT === 3) {
+      svg += `<path d="M406 330 H458 V120 H408" fill="none" stroke="#198267" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrG)"/>`;
+    }
+  } else {
+    svg += `<path d="M406 338 H438 V128 H408" fill="none" stroke="#c8c0b4" stroke-width="1.3" stroke-dasharray="4 4"/>
+      <text x="442" y="234" font-size="10.5" fill="#8c8377" font-family="ui-monospace,Menlo,monospace">不回授</text>`;
+  }
+
+  // Down arrow from L16-19 to L20-31
+  svg += `<line x1="218" y1="364" x2="218" y2="388" stroke="${on ? '#11634e' : '#6d6458'}" stroke-width="1.8" marker-end="url(#${on ? 'arrG' : 'arrN'})"/>`;
+
+  // L20-31 Frozen + Loop-1 Router highlight
+  svg += `<rect x="24" y="392" width="388" height="52" rx="9" fill="#efeae2" stroke="${pool ? '#c57b27' : '#c3bbb0'}" stroke-width="${pool ? 1.6 : 1.3}"/>
+    <text x="40" y="413" font-size="13" font-weight="700" fill="#4f4840" font-family="ui-monospace,Menlo,monospace">L20–L31（12 層凍結底座）</text>
+    <text x="40" y="432" font-size="11.2" fill="${pool ? '#8e4f0e' : '#6f675d'}">${pool ? '0 個 LoRA · L23,27,31 皆 Pool-8× 壓縮；L23/27 用 T=' + effectiveT + ' Query 路由' : '9× Linear + 3× Full (L23,27,31) · 0 個 LoRA'}</text>
+    <text x="218" y="470" text-anchor="middle" font-size="12" font-weight="700" fill="#4f4840" font-family="ui-monospace,Menlo,monospace">輸出 Logits → 解碼生成（120 題實測：${info.score.toFixed(2)}）</text>
+    <line x1="218" y1="444" x2="218" y2="455" stroke="#6d6458" stroke-width="1.6"/>`;
+
+  // Right Side Panel: KV Cache / per_pass Streams Visualizer (all 8 Full-Attn layers across model!)
+  svg += `<rect x="492" y="12" width="136" height="432" rx="10" fill="${pool ? '#fdf7ee' : '#f7f5f0'}" stroke="${pool ? '#d49a54' : '#cbc3b7'}" stroke-width="1.4"/>
+    <text x="560" y="33" text-anchor="middle" font-size="12" font-weight="700" fill="${pool ? '#8e4f0e' : '#4f4840'}" font-family="ui-monospace,Menlo,monospace">全模型 KV Cache</text>
+    <text x="560" y="49" text-anchor="middle" font-size="10.2" fill="#6b6359">${kvLabel}</text>
+    <text x="560" y="64" text-anchor="middle" font-size="9.5" fill="${pool ? '#8e4f0e' : '#7b7164'}">${pool ? '全部 8 層 Full-Attn 皆壓縮' : '全部 8 層 Full-Attn 原長'}</text>`;
+
+  // Draw 8 base full-attn streams + extra L19 per_pass streams
+  const baseFullIds = ['L3','L7','L11','L15','L19·p1','L23','L27','L31'];
+  const allStreams = [...baseFullIds];
+  if (l19Extra >= 1) allStreams.splice(5, 0, 'L19·p2');
+  if (l19Extra >= 2) allStreams.splice(6, 0, 'L19·p3');
+  const barMaxW = 74;
+  const barW = pool ? Math.round(barMaxW * 0.21) : barMaxW;
+
+  allStreams.forEach((sname, idx) => {
+    const yy = 78 + idx * 29;
+    const isExtra = sname.includes('p2') || sname.includes('p3');
+    svg += `<text x="502" y="${yy+12}" font-size="10" font-weight="${isExtra ? '700' : '600'}" fill="${isExtra ? '#11634e' : '#585046'}" font-family="ui-monospace,Menlo,monospace">${sname}</text>
+      <rect x="546" y="${yy+2}" width="${barMaxW}" height="12" rx="3" fill="#e8e2d7"/>
+      <rect x="546" y="${yy+2}" width="${barW}" height="12" rx="3" fill="${isExtra ? '#11634e' : kvFill}"/>`;
+  });
+
+  // Summary pill at bottom of KV box
+  svg += `<rect x="502" y="384" width="116" height="48" rx="7" fill="${pool ? '#e3f4ed' : '#ece7de'}" stroke="${pool ? '#11634e' : '#bfb7aa'}"/>
+    <text x="560" y="403" text-anchor="middle" font-size="11.5" font-weight="700" fill="${pool ? '#11634e' : '#4f4840'}" font-family="ui-monospace,Menlo,monospace">${allStreams.length} Streams</text>
+    <text x="560" y="421" text-anchor="middle" font-size="10.5" font-weight="600" fill="${pool ? '#11634e' : '#5e574e'}">${pool ? '全模型省 ' + info.kvX : '未壓縮 ' + info.kvPct}</text>`;
+
+  // Dashed connectors from ALL three model bands (L00-15, L19, L20-31) to full-model KV box
+  svg += `<line x1="412" y1="36" x2="490" y2="112" stroke="${pool ? '#b76b1a' : '#8d8478'}" stroke-width="1.2" stroke-dasharray="3 3" marker-end="url(#${pool ? 'arrA' : 'arrN'})"/>
+    <line x1="406" y1="279" x2="490" y2="228" stroke="${pool ? '#b76b1a' : '#8d8478'}" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#${pool ? 'arrA' : 'arrN'})"/>
+    <line x1="412" y1="418" x2="490" y2="338" stroke="${pool ? '#b76b1a' : '#8d8478'}" stroke-width="1.2" stroke-dasharray="3 3" marker-end="url(#${pool ? 'arrA' : 'arrN'})"/>`;
+
+  el('archSvg').innerHTML = svg;
+}
+
+el('btnLoraOff').onclick = () => { archState.lora = false; renderArch(); };
+el('btnLoraOn').onclick = () => { archState.lora = true; renderArch(); };
+el('btnT1').onclick = () => { archState.t = 1; renderArch(); };
+el('btnT2').onclick = () => { archState.lora = true; archState.t = 2; renderArch(); };
+el('btnT3').onclick = () => { archState.lora = true; archState.t = 3; renderArch(); };
+el('btnKvFull').onclick = () => { archState.kv = 'full'; renderArch(); };
+el('btnKvPool').onclick = () => { archState.kv = 'pool'; renderArch(); };
+renderArch();
+
+// 1. Depth Explorer (Same 4.8 MB checkpoint)
+const depthData = [
+  {
+    t: 'T=1', full: 56.22, pool: 49.62, drop: -6.60, streams: 8, slots: '7,357', kvPct: 20.9, kvX: '4.79×',
+    e2eFull: 1221, e2ePool: 1270, babi: 30.00,
+    note: '關閉循環（T=1）時與獨立訓練的四層對照組 Ref_R8（Full 56.22 / Pool 49.71）幾乎完全重合，確認四層 LoRA 本身零遺忘，但單靠 T=1 無法抵抗 Pool-8× 壓縮（落差 -6.60）。'
+  },
+  {
+    t: 'T=2', full: 55.50, pool: 52.42, drop: -3.08, streams: 9, slots: '8,276', kvPct: 23.5, kvX: '4.26×',
+    e2eFull: 1400, e2ePool: 1463, babi: 36.67,
+    note: '開啟訓練深度 T=2：Pool-8× 顯著跳升 +2.79（95% CI [+0.35, +5.84]*），已反超原版 Pool-8×（51.41）+1.01 與 32 層 M1_all（51.85）+0.57，且延遲 1,463 ms 幾乎追平原版 Pool（1,461 ms）。'
+  },
+  {
+    t: 'T=3', full: 56.29, pool: 55.12, drop: -1.17, streams: 10, slots: '9,197', kvPct: 26.1, kvX: '3.83×',
+    e2eFull: 1653, e2ePool: 1740, babi: 50.00,
+    note: '零重訓外推至 T=3：Pool-8× 再躍升 +2.70 至 55.12（較 T=1 +5.49*），與未壓縮原版 Full（55.12）100% 打平，總活躍 KV 仍省 73.9%（3.83×），BABILong 飆至 50.00（較 T=1 +20.0*，6 勝 0 敗）。'
+  }
+];
+
+function renderDepth(idx) {
+  const d = depthData[idx];
+  [...el('depthBtns').children].forEach((b, i) => b.setAttribute('aria-pressed', i === idx));
+  el('depthSummary').innerHTML =
+    `<div class="row" style="margin:6px 0 12px">
+      <span class="badge b-ok">${d.t} · ${d.streams} KV streams</span>
+      <span class="badge b-neu">壓縮落差 ${d.drop.toFixed(2)}</span>
+      <span class="badge b-neu">BABILong Pool ${d.babi.toFixed(2)}</span>
+      <span class="badge b-neu">延遲 ${d.e2ePool} ms</span>
+    </div>`;
+  el('mFullVal').textContent = `${d.full.toFixed(2)} (${d.e2eFull} ms)`;
+  el('mFullBar').style.width = `${(d.full / 65 * 100).toFixed(1)}%`;
+  el('mPoolVal').textContent = `${d.pool.toFixed(2)} (${d.e2ePool} ms)`;
+  el('mPoolBar').style.width = `${(d.pool / 65 * 100).toFixed(1)}%`;
+  el('mKvVal').textContent = `${d.kvPct.toFixed(1)}% (${d.slots} 槽位 · 省 ${d.kvX})`;
+  el('mKvBar').style.width = `${d.kvPct}%`;
+  el('depthNote').textContent = d.note;
+}
+
+depthData.forEach((d, i) => {
+  const b = document.createElement('button');
+  b.textContent = d.t;
+  b.onclick = () => renderDepth(i);
+  el('depthBtns').appendChild(b);
+});
+renderDepth(2);
+
+// 2. Pareto Scatter SVG (Active KV % vs 120-Task Macro Accuracy)
+(function drawPareto() {
+  const svg = el('paretoSvg');
+  const W = 520, H = 300, pad = {l: 52, r: 24, t: 22, b: 44};
+  const xMin = 15, xMax = 130, yMin = 44, yMax = 58;
+  const sx = x => pad.l + (x - xMin) / (xMax - xMin) * (W - pad.l - pad.r);
+  const sy = y => H - pad.b - (y - yMin) / (yMax - yMin) * (H - pad.t - pad.b);
+
+  let html = '';
+  // Grid lines
+  [46, 49, 52, 55.12, 58].forEach(y => {
+    const yy = sy(y);
+    const isRef = y === 55.12;
+    html += `<line x1="${pad.l}" y1="${yy}" x2="${W-pad.r}" y2="${yy}" stroke="${isRef?'#11634e':'#e6dfd3'}" stroke-dasharray="${isRef?'5 4':'none'}" stroke-width="${isRef?1.3:1}"/>`;
+    html += `<text x="${pad.l-8}" y="${yy+4}" text-anchor="end" font-size="11" font-family="ui-monospace,Menlo,monospace" fill="${isRef?'#11634e':'#6c645a'}">${y===55.12?'55.1':y}</text>`;
+  });
+  [20, 40, 60, 80, 100, 125].forEach(x => {
+    const xx = sx(x);
+    html += `<line x1="${xx}" y1="${pad.t}" x2="${xx}" y2="${H-pad.b}" stroke="#efeae0" stroke-width="1"/>`;
+    html += `<text x="${xx}" y="${H-pad.b+16}" text-anchor="middle" font-size="11" font-family="ui-monospace,Menlo,monospace" fill="#6c645a">${x}%</text>`;
+  });
+  // Axis titles
+  html += `<text x="${(pad.l+W-pad.r)/2}" y="${H-8}" text-anchor="middle" font-size="12" fill="#534b42" font-weight="600">活躍解碼 KV 槽位佔比（相對原版 Full = 100%，越左越省）</text>`;
+  html += `<text transform="translate(14 ${(pad.t+H-pad.b)/2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#534b42" font-weight="600">120 題 Macro 總分</text>`;
+
+  // Curve connecting M1_4L R8 Pool T1 -> T2 -> T3
+  const curve = [[20.9, 49.62], [23.5, 52.42], [26.1, 55.12]];
+  html += `<polyline points="${curve.map(p=>`${sx(p[0])},${sy(p[1])}`).join(' ')}" fill="none" stroke="#11634e" stroke-width="2.4" stroke-dasharray="4 3"/>`;
+
+  // Points
+  const pts = [
+    {x: 100.0, y: 55.12, label: 'Base Full (55.12)', c: '#3d3730', dx: -8, dy: -11, anc: 'end', r: 5.5},
+    {x: 20.9,  y: 51.41, label: 'Base Pool (51.41)', c: '#7a7064', dx: 8,  dy: 4,   anc: 'start', r: 5},
+    {x: 20.9,  y: 46.01, label: 'Ref 32L Pool (46.01)', c: '#a03f2c', dx: 8, dy: 4, anc: 'start', r: 4.5},
+    {x: 20.9,  y: 51.85, label: 'M1_all 32L Pool', c: '#b86b35', dx: 8, dy: -8, anc: 'start', r: 4.5},
+    {x: 20.9,  y: 49.62, label: 'M1_4L T=1 (49.62)', c: '#4b9b84', dx: 8, dy: 12, anc: 'start', r: 5},
+    {x: 23.5,  y: 52.42, label: 'M1_4L T=2 (52.42)', c: '#198267', dx: 10, dy: 4, anc: 'start', r: 5.5},
+    {x: 26.1,  y: 55.12, label: 'M1_4L T=3 Pool (55.12 · -73.9% KV)', c: '#11634e', dx: 10, dy: -9, anc: 'start', r: 7, ring: true},
+    {x: 125.0, y: 56.29, label: 'M1_4L T=3 Full (56.29)', c: '#11634e', dx: -8, dy: -9, anc: 'end', r: 5.5},
+    {x: 100.0, y: 56.22, label: 'Ref/M1_4L T=1 Full (56.22)', c: '#4b9b84', dx: -8, dy: -9, anc: 'end', r: 4.8}
+  ];
+  pts.forEach(p => {
+    const cx = sx(p.x), cy = sy(p.y);
+    if (p.ring) html += `<circle cx="${cx}" cy="${cy}" r="11" fill="#11634e22" stroke="#11634e" stroke-width="1.5"/>`;
+    html += `<circle cx="${cx}" cy="${cy}" r="${p.r}" fill="${p.c}" stroke="#fff" stroke-width="1.5"/>`;
+    html += `<text x="${cx+p.dx}" y="${cy+p.dy}" text-anchor="${p.anc}" font-size="11" font-weight="${p.ring?'700':'600'}" fill="${p.ring?'#11634e':'#3d3730'}">${p.label}</text>`;
+  });
+  svg.innerHTML = html;
+})();
+
+// 3. Master 14-Row Table
+const masterRows = [
+  {kv:'Full', grp:'base', name:'Original Base（原版無改動）', params:'0', h:54.72, mf:60.91, ba:40.00, rb:64.86, sc:55.12, st:8, slots:'~35,251*', eff:'1.00× (100.0%)', ms:1316, cls:'base-row'},
+  {kv:'Full', grp:'old',  name:'舊版 32 層 Ref_T1（無循環）', params:'21.2M', h:51.07, mf:58.13, ba:40.00, rb:61.99, sc:52.80, st:8, slots:'~35,251*', eff:'1.00× (100.0%)', ms:1289},
+  {kv:'Full', grp:'old',  name:'舊版 32 層 M1_all（T=2, shared）', params:'21.3M', h:52.26, mf:58.16, ba:36.67, rb:66.62, sc:53.43, st:8, slots:'~35,251*', eff:'1.00× (100.0%)', ms:1788},
+  {kv:'Full', grp:'new',  name:'新版 4 層 Ref_R8（T=1）', params:'1.33M', h:56.29, mf:63.64, ba:40.00, rb:64.97, sc:56.22, st:8, slots:'35,251', eff:'1.00× (100.0%)', ms:1229},
+  {kv:'Full', grp:'new',  name:'新版 4 層 M1_R8（同權重 T=1）', params:'1.33M+2', h:56.29, mf:63.64, ba:40.00, rb:64.97, sc:56.22, st:8, slots:'35,251', eff:'1.00× (100.0%)', ms:1221},
+  {kv:'Full', grp:'new',  name:'新版 4 層 M1_R8（T=2, per_pass）', params:'1.33M+2', h:54.03, mf:64.26, ba:40.00, rb:63.71, sc:55.50, st:9, slots:'39,657', eff:'0.89× (112.5%)', ms:1400},
+  {kv:'Full', grp:'new',  name:'新版 4 層 M1_R8（外推 T=3, per_pass）', params:'1.33M+2', h:50.74, mf:65.25, ba:46.67, rb:62.49, sc:56.29, st:10, slots:'44,064', eff:'0.80× (125.0%)', ms:1653, cls:'hl'},
+
+  {kv:'Pool-8×', grp:'base', name:'Original Base + Pool-8×', params:'0', h:51.86, mf:61.45, ba:40.00, rb:52.34, sc:51.41, st:8, slots:'~7,360*', eff:'4.79× (20.9%)', ms:1461, cls:'base-row divider'},
+  {kv:'Pool-8×', grp:'old',  name:'舊版 32 層 Ref_T1（無循環）', params:'21.2M', h:46.67, mf:55.12, ba:23.33, rb:58.94, sc:46.01, st:8, slots:'~7,358*', eff:'4.79× (20.9%)', ms:1542},
+  {kv:'Pool-8×', grp:'old',  name:'舊版 32 層 M1_all（T=2, shared）', params:'21.3M', h:50.25, mf:59.21, ba:43.33, rb:54.63, sc:51.85, st:8, slots:'~7,362*', eff:'4.79× (20.9%)', ms:1845},
+  {kv:'Pool-8×', grp:'new',  name:'新版 4 層 Ref_R8（T=1）', params:'1.33M', h:52.41, mf:61.62, ba:30.00, rb:54.81, sc:49.71, st:8, slots:'7,357', eff:'4.79× (20.9%)', ms:1294},
+  {kv:'Pool-8×', grp:'new',  name:'新版 4 層 M1_R8（同權重 T=1）', params:'1.33M+2', h:52.41, mf:61.62, ba:30.00, rb:54.46, sc:49.62, st:8, slots:'7,357', eff:'4.79× (20.9%)', ms:1270},
+  {kv:'Pool-8×', grp:'new',  name:'新版 4 層 M1_R8（T=2, per_pass）', params:'1.33M+2', h:54.52, mf:63.84, ba:36.67, rb:54.63, sc:52.42, st:9, slots:'8,276', eff:'4.26× (23.5%)', ms:1463},
+  {kv:'Pool-8×', grp:'new',  name:'新版 4 層 M1_R8（外推 T=3, per_pass）', params:'1.33M+2', h:54.91, mf:63.08, ba:50.00, rb:52.48, sc:55.12, st:10, slots:'9,197', eff:'3.83× (26.1%)', ms:1740, cls:'hl'}
+];
+
+const filters = [
+  {id:'all', label:'全部 14 組'},
+  {id:'Pool-8×', label:'只看 Pool-8× 壓縮組'},
+  {id:'Full', label:'只看 Full KV'},
+  {id:'new', label:'只看新版 4 層 R8 + Base'}
+];
+
+function renderTable(fid) {
+  [...el('tableFilters').children].forEach((b, i) => b.setAttribute('aria-pressed', filters[i].id === fid));
+  const list = masterRows.filter(r =>
+    fid === 'all' ? true :
+    fid === 'new' ? (r.grp === 'new' || r.grp === 'base') :
+    r.kv === fid
+  );
+  el('masterBody').innerHTML = list.map(r => {
+    const diff = r.sc - 55.12;
+    const dStr = (diff >= 0 ? '+' : '') + diff.toFixed(2);
+    const dCls = diff > 0.005 ? 'green' : (Math.abs(diff) < 0.005 ? 'green' : (diff < -3.5 ? 'red' : ''));
+    return `<tr class="${r.cls || ''}">
+      <td><span class="badge ${r.kv==='Pool-8×'?'b-ok':'b-neu'}">${r.kv}</span></td>
+      <td>${r.name}</td>
+      <td><code>${r.params}</code></td>
+      <td>${r.h.toFixed(2)}</td>
+      <td>${r.mf.toFixed(2)}</td>
+      <td>${r.ba.toFixed(2)}</td>
+      <td>${r.rb.toFixed(2)}</td>
+      <td><b>${r.sc.toFixed(2)}</b></td>
+      <td class="${dCls}"><b>${dStr}</b></td>
+      <td>${r.st}</td>
+      <td>${r.slots}</td>
+      <td><b>${r.eff}</b></td>
+      <td>${r.ms.toLocaleString('en-US')}</td>
+    </tr>`;
+  }).join('');
+}
+
+filters.forEach(f => {
+  const b = document.createElement('button');
+  b.textContent = f.label;
+  b.onclick = () => renderTable(f.id);
+  el('tableFilters').appendChild(b);
+});
+renderTable('all');
+
+// 4. Bootstrap 95% CI Forest Table
+const ciRows = [
+  {name:'Ref_R8+Full − Base+Full', desc:'4 層 LoRA 消除 SFT 遺忘', d:1.10, lo:0.09, hi:2.64, sig:true, wtl:'7 / 111 / 2'},
+  {name:'M1_T2+Pool − M1_T1+Pool', desc:'同權重開啟深度 T=2（Pool-8×）', d:2.79, lo:0.35, hi:5.84, sig:true, wtl:'9 / 107 / 4'},
+  {name:'M1_T2+Pool − Ref_R8+Pool', desc:'T=2 循環組 vs 4 層標準 LoRA', d:2.71, lo:0.26, hi:5.76, sig:true, wtl:'9 / 106 / 5'},
+  {name:'M1_T3+Pool − M1_T1+Pool', desc:'同權重免重訓外推 T=3（Pool-8×）', d:5.49, lo:1.50, hi:9.84, sig:true, wtl:'19 / 93 / 8'},
+  {name:'M1_T3+Pool − Ref_R8+Pool', desc:'T=3 循環組 vs 4 層標準 LoRA', d:5.41, lo:1.43, hi:9.76, sig:true, wtl:'19 / 92 / 9'},
+  {name:'BABILong T3+Pool − T1+Pool', desc:'多跳檢索單項增益（零敗場）', d:20.00, lo:6.67, hi:36.67, sig:true, wtl:'6 / 24 / 0', scale:40},
+  {name:'Interaction I @ T=2 (vs Ref)', desc:'(M1_Pool−M1_Full) − (Ref_Pool−Ref_Full)', d:3.43, lo:-0.38, hi:7.52, sig:false, wtl:'—'},
+  {name:'Interaction I @ T=3 (vs Ref)', desc:'T=3 雙支柱交互作用（正式顯著）', d:5.34, lo:0.18, hi:10.57, sig:true, wtl:'—'},
+  {name:'Interaction I @ T=3 (vs T=1)', desc:'同權重雙支柱交互作用（正式顯著）', d:5.43, lo:0.26, hi:10.66, sig:true, wtl:'—'}
+];
+
+el('ciBody').innerHTML = ciRows.map(r => {
+  const mn = r.scale ? -5 : -5, mx = r.scale ? 40 : 13;
+  const pct = v => Math.max(0, Math.min(100, (v - mn) / (mx - mn) * 100));
+  const z = pct(0), l = pct(r.lo), h = pct(r.hi), pt = pct(r.d);
+  const col = r.sig ? '#11634e' : '#8d8274';
+  return `<tr class="${r.sig && r.name.includes('Interaction') ? 'hl' : ''}">
+    <td><code>${r.name}</code></td>
+    <td style="white-space:normal">${r.desc}</td>
+    <td class="${r.sig?'green':''}"><b>${r.d>=0?'+':''}${r.d.toFixed(2)}</b></td>
+    <td><code>[${r.lo>=0?'+':''}${r.lo.toFixed(2)}, ${r.hi>=0?'+':''}${r.hi.toFixed(2)}]</code></td>
+    <td>
+      <div class="ci-wrap">
+        <div class="ci-track">
+          <div class="ci-zero" style="left:${z}%"></div>
+          <div class="ci-bar" style="left:${l}%;width:${Math.max(1.5, h-l)}%;background:${col}55"></div>
+          <div class="ci-dot" style="left:${pt}%;background:${col}"></div>
+        </div>
+      </div>
+    </td>
+    <td><span class="badge ${r.sig?'b-ok':'b-neu'}">${r.sig?'顯著 *':'未達'}</span></td>
+    <td><code>${r.wtl}</code></td>
+  </tr>`;
+}).join('');
+</script>
+</html>

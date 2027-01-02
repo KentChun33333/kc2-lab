@@ -36,6 +36,7 @@ import two_tier_kv_eval as core
 import two_tier_kv_public_eval as pub
 import two_tier_kv_occ4b_eval as occ
 import device_runtime as rt
+from exp07_data import digest, manifest, task_fingerprint
 
 
 # ---------------------------------------------------------------------------
@@ -49,38 +50,15 @@ def _snapshot_cache_slice(cache: Any, layer_indices: list[int]) -> dict[int, Any
         return snap
     for li in layer_indices:
         if li < len(cache.layers):
-            orig = cache.layers[li]
-            lc = copy.copy(orig)
-            for attr, val in list(orig.__dict__.items()):
-                if torch.is_tensor(val):
-                    setattr(lc, attr, val.clone())
-            snap[li] = lc
+            snap[li] = occ.clone_cache_layer(cache.layers[li])
     return snap
 
 
-def _build_temp_slice_cache(real_cache: Any, snap: dict[int, Any]) -> Any:
-    """Create a shallow cache view pointing layers[16..19] to pre-pass-1 clones so Pass 2 never mutates real_cache."""
-    tmp = copy.copy(real_cache)
-    new_layers = list(real_cache.layers)
-    for li, lc in snap.items():
-        # Clone snapshot again if T>2 so each pass starts from identical pre-pass-1 state
-        lc_copy = copy.copy(lc)
-        for attr, val in list(lc.__dict__.items()):
-            if torch.is_tensor(val):
-                setattr(lc_copy, attr, val.clone())
-        new_layers[li] = lc_copy
-    tmp.layers = new_layers
-    return tmp
-
-
 class CacheSafeGatedLoopTailWrapper(nn.Module):
-    """Wraps the last layer of a contiguous middle block `layers[start:end]` for T=2/3 Gated Loop-LoRA.
+    """Reuse block weights while keeping recurrent histories local to each request.
 
-    Key properties:
-      - Exact zero-init identity at step 0 (`alpha=0, beta=0, loop_up=0`).
-      - Works identically during training (`cache=None`) and hybrid KV inference (`cache=DynamicCache`)
-        by snapshotting ONLY `layers[start:end]` before Pass 1 and feeding a non-mutating cache view
-        to Pass 2..T so linear_attn states and full_attn KV lengths are NEVER double-updated!
+    In per_pass mode each extra pass owns its linear states and attention KV.
+    Shared mode reproduces the historical pre-pass snapshot approximation.
     """
 
     def __init__(
@@ -96,10 +74,12 @@ class CacheSafeGatedLoopTailWrapper(nn.Module):
         super().__init__()
         self._block_ref: list[nn.Module] = [layers[i] for i in range(start_idx, end_idx)]
         self.tail_layer = self._block_ref[-1]
+        self.block_key = (start_idx, end_idx)
         self.layer_indices = list(range(start_idx, end_idx))
         self.num_loops = num_loops
         self.active_num_loops = num_loops
         self.loop_rank = loop_rank
+        self.cache_mode = "per_pass"
         self.loop_formula = loop_formula
         self.scale = (1.0 / math.sqrt(loop_rank)) if loop_rank > 0 else 1.0
 
@@ -116,7 +96,7 @@ class CacheSafeGatedLoopTailWrapper(nn.Module):
 
         self._entry_hidden: torch.Tensor | None = None
         self._entry_linear_mask: Any = None
-        self._entry_cache_snap: dict[int, Any] = {}
+        self._shared_snapshot: dict[int, Any] = {}
         self._in_loop_pass = False
 
         # Capture block entry hidden_states, linear_attn mask, and (during inference) pre-pass-1 cache snapshot
@@ -127,10 +107,26 @@ class CacheSafeGatedLoopTailWrapper(nn.Module):
             self._entry_hidden = h
             self._entry_linear_mask = kwargs.get("attention_mask", None)
             c = kwargs.get("cache", kwargs.get("past_key_values", None))
-            if c is not None and self.active_num_loops > 1:
-                self._entry_cache_snap = _snapshot_cache_slice(c, self.layer_indices)
-            else:
-                self._entry_cache_snap = {}
+            if c is None or self.cache_mode == "shared":
+                self._shared_snapshot = (
+                    _snapshot_cache_slice(c, self.layer_indices)
+                    if c is not None and self.active_num_loops > 1 else {}
+                )
+                return
+            # Initialize per-block before pass 1 changes the cache, supporting 1 or multiple disjoint blocks.
+            if not hasattr(c, "_kc2_passes"):
+                c._kc2_passes = []
+            if not hasattr(c, "_kc2_block_depths"):
+                c._kc2_block_depths = {}
+            extra_needed = self.active_num_loops - 1
+            if self.block_key not in c._kc2_block_depths:
+                c._kc2_block_depths[self.block_key] = self.active_num_loops
+                while len(c._kc2_passes) < extra_needed:
+                    c._kc2_passes.append({})
+                for pass_idx in range(extra_needed):
+                    c._kc2_passes[pass_idx].update(_snapshot_cache_slice(c, self.layer_indices))
+            elif c._kc2_block_depths[self.block_key] != self.active_num_loops:
+                raise ValueError("Changing loop depth requires a fresh prefill")
 
         self._entry_hook_handle = self._block_ref[0].register_forward_pre_hook(_entry_pre_hook, with_kwargs=True)
 
@@ -147,7 +143,7 @@ class CacheSafeGatedLoopTailWrapper(nn.Module):
         """Release cached forward-pass references AFTER backward() finishes (safe for gradient checkpointing)."""
         self._entry_hidden = None
         self._entry_linear_mask = None
-        self._entry_cache_snap = {}
+        self._shared_snapshot = {}
 
     def _run_layer(self, layer: nn.Module, h: torch.Tensor, kwargs: dict[str, Any]) -> torch.Tensor:
         out = layer(h, **kwargs)
@@ -164,7 +160,7 @@ class CacheSafeGatedLoopTailWrapper(nn.Module):
         h_in = self._entry_hidden
         orig_dtype = h_1.dtype
 
-        # Prepare clean kwargs for Pass 2..T (strip hidden_states if present, swap cache to non-mutating snapshot)
+        # Each extra pass updates only its own cache layers.
         loop_kwargs = {k: v for k, v in kwargs.items() if k != "hidden_states"}
         cache_key = "cache" if "cache" in loop_kwargs else ("past_key_values" if "past_key_values" in loop_kwargs else None)
         real_cache = loop_kwargs.get(cache_key) if cache_key else None
@@ -177,11 +173,19 @@ class CacheSafeGatedLoopTailWrapper(nn.Module):
         h_cur = h_1
         self._in_loop_pass = True
         try:
-            for _ in range(self.active_num_loops - 1):
+            for pass_idx in range(self.active_num_loops - 1):
                 loop_in = h_cur + beta_g * h_in
                 h_loop = loop_in
-                if cache_key and real_cache is not None and self._entry_cache_snap:
-                    loop_kwargs[cache_key] = _build_temp_slice_cache(real_cache, self._entry_cache_snap)
+                if cache_key and real_cache is not None:
+                    view = copy.copy(real_cache)
+                    view.layers = list(real_cache.layers)
+                    if self.cache_mode == "per_pass":
+                        states = {li: real_cache._kc2_passes[pass_idx][li] for li in self.layer_indices}
+                    else:
+                        states = {i: occ.clone_cache_layer(v) for i, v in self._shared_snapshot.items()}
+                    for li, state in states.items():
+                        view.layers[li] = state
+                    loop_kwargs[cache_key] = view
                 # Run all layers in block[start:end] (note: tail_layer is called directly, avoiding recursion)
                 # Hybrid safety: linear_attention layers expect linear_attn mask (2D/None), never 4D full_attn mask!
                 for lyr in self._block_ref:
@@ -212,7 +216,7 @@ class CacheSafeGatedLoopTailWrapper(nn.Module):
                     h_cur = h_cur + alpha_g * tmp
         finally:
             self._in_loop_pass = False
-            self._entry_cache_snap = {}
+            self._shared_snapshot = {}
             if not self.training:
                 self._entry_hidden = None
 
@@ -247,6 +251,53 @@ def find_decoder_layers(model: Any) -> nn.ModuleList:
     raise RuntimeError("Could not locate decoder layers on model")
 
 
+def parse_loop_blocks(
+    spec: str | None,
+    default_start: int = 16,
+    default_end: int = 20,
+) -> list[tuple[int, int]]:
+    """Parse comma-separated half-open layer spans like '4:8,16:20' into sorted disjoint tuples."""
+    if not spec:
+        if default_start < 0 or default_end <= default_start:
+            raise ValueError(f"Invalid default loop span {default_start}:{default_end}")
+        return [(default_start, default_end)]
+    blocks: list[tuple[int, int]] = []
+    for raw in spec.split(","):
+        tok = raw.strip()
+        if not tok:
+            continue
+        parts = tok.split(":")
+        if len(parts) != 2:
+            raise ValueError(f"Invalid --loop-blocks entry '{tok}' (expected start:end)")
+        s, e = int(parts[0]), int(parts[1])
+        if s < 0 or e <= s:
+            raise ValueError(f"Invalid block span '{tok}'")
+        blocks.append((s, e))
+    if not blocks:
+        raise ValueError("Empty --loop-blocks specification")
+    blocks.sort()
+    for (s0, e0), (s1, e1) in zip(blocks, blocks[1:]):
+        if e0 > s1:
+            raise ValueError(f"Overlapping --loop-blocks spans: {s0}:{e0} and {s1}:{e1}")
+    return blocks
+
+
+def parse_block_loops(
+    spec: str | None,
+    num_blocks: int,
+    default_loops: int = 2,
+) -> list[int]:
+    """Parse per-block loop depths like '2,1' (or single int broadcast to all blocks)."""
+    if not spec:
+        return [default_loops] * num_blocks
+    vals = [int(x.strip()) for x in spec.split(",") if x.strip()]
+    if len(vals) == 1 and num_blocks > 1:
+        vals = vals * num_blocks
+    if len(vals) != num_blocks or any(v not in (1, 2, 3) for v in vals):
+        raise ValueError(f"Invalid --eval-block-loops '{spec}' for {num_blocks} blocks (each must be 1, 2, or 3)")
+    return vals
+
+
 def attach_gated_loop_wrapper(
     model: Any,
     start_idx: int = 16,
@@ -269,6 +320,52 @@ def attach_gated_loop_wrapper(
     ).to(device)
     layers[end_idx - 1] = wrapper
     return wrapper
+
+
+def attach_gated_loop_wrappers(
+    model: Any,
+    blocks: list[tuple[int, int]],
+    num_loops: int | list[int] = 2,
+    loop_rank: int = 16,
+    loop_formula: str = "interp",
+) -> list[CacheSafeGatedLoopTailWrapper]:
+    depths = [num_loops] * len(blocks) if isinstance(num_loops, int) else list(num_loops)
+    if len(depths) != len(blocks):
+        raise ValueError(f"Expected {len(blocks)} loop depths, got {len(depths)}")
+    return [
+        attach_gated_loop_wrapper(
+            model,
+            start_idx=s,
+            end_idx=e,
+            num_loops=d,
+            loop_rank=loop_rank,
+            loop_formula=loop_formula,
+        )
+        for (s, e), d in zip(blocks, depths)
+    ]
+
+
+def _as_wrapper_list(
+    wrapper: CacheSafeGatedLoopTailWrapper | list[CacheSafeGatedLoopTailWrapper] | None,
+) -> list[CacheSafeGatedLoopTailWrapper]:
+    if wrapper is None:
+        return []
+    if isinstance(wrapper, list):
+        return wrapper
+    return [wrapper]
+
+
+def _collect_gate_telemetry(
+    wrappers: list[CacheSafeGatedLoopTailWrapper],
+) -> dict[str, Any]:
+    if not wrappers:
+        return {}
+    if len(wrappers) == 1:
+        return wrappers[0].gate_telemetry()
+    return {
+        f"L{w.block_key[0]}-{w.block_key[1]-1}": w.gate_telemetry()
+        for w in wrappers
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -345,7 +442,7 @@ def run_unit_test() -> None:
     assert wrapper.beta.grad is not None and wrapper.beta.grad.abs().item() > 0
     assert wrapper.loop_up.weight.grad is not None and wrapper.loop_up.weight.grad.abs().sum().item() > 0
 
-    # 4. Verify BOTH interp and additive formulas + save/load round-trip
+    # 4. Verify BOTH interp and additive formulas + trainable tensor audit + L19 save/load logits identity
     for f_name in ("interp", "additive"):
         ls_f = nn.ModuleList([_DummyDecoder(i) for i in range(8)])
         wf = CacheSafeGatedLoopTailWrapper(ls_f, 2, 6, 16, 2, 4, loop_formula=f_name)
@@ -362,28 +459,90 @@ def run_unit_test() -> None:
         assert wf.alpha.grad is not None and wf.alpha.grad.abs().item() > 0, f"{f_name} alpha grad failed"
         assert wf.beta.grad is not None and wf.beta.grad.abs().item() > 0, f"{f_name} beta grad failed"
 
+    # 5. Real PEFT + CacheSafeGatedLoopTailWrapper save/load round-trip (clean keys + legacy .tail_layer. rescue + logits identity!)
     import tempfile
+    from peft import LoraConfig, get_peft_model
+    from safetensors.torch import load_file as sf_load, save_file as sf_save
+
+    class _DummyLMInner(nn.Module):
+        def __init__(self, n: int = 8, d: int = 16) -> None:
+            super().__init__()
+            self.layers = nn.ModuleList([_DummyDecoder(i, d) for i in range(n)])
+
+    class _DummyLM(nn.Module):
+        def __init__(self, n: int = 8, d: int = 16) -> None:
+            super().__init__()
+            self.config = argparse.Namespace(hidden_size=d, model_type="dummy")
+            self.model = _DummyLMInner(n, d)
+
+        def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+            h = hidden_states
+            for lyr in self.model.layers:
+                h = lyr(h)
+            return h
+
+    def _make_base() -> _DummyLM:
+        torch.manual_seed(123)
+        return _DummyLM(8, 16)
+
+    base_a = _make_base()
+    lcfg = LoraConfig(r=4, lora_alpha=4, bias="none", target_modules=["fc"], layers_to_transform=[2, 3, 4, 5], layers_pattern="layers")
+    peft_a = get_peft_model(base_a, lcfg)
+    wrap_a = attach_gated_loop_wrapper(peft_a, start_idx=2, end_idx=6, num_loops=2, loop_rank=0, loop_formula="interp")
+    with torch.no_grad():
+        wrap_a.alpha.fill_(0.22)
+        wrap_a.beta.fill_(-0.18)
+        for n_p, p in peft_a.named_parameters():
+            if "lora_B" in n_p:
+                p.normal_(0.0, 0.1)
+
+    audit = verify_trainable_tensors(
+        peft_a, adapter_scope="loop_only", loop_start=2, loop_end=6, loop_rank=0, has_wrapper=True
+    )
+    assert audit["layers_touched"] == [2, 3, 4, 5], f"Unexpected layers_touched: {audit}"
+    assert audit["extra_loop_params"] == 0 and audit["gate_params"] == 2
+    assert audit["lora_pairs"] == 4
+
+    peft_a.eval()
+    with torch.no_grad():
+        out_t2_ref = peft_a.base_model.model(x)
+        wrap_a.active_num_loops = 1
+        out_t1_ref = peft_a.base_model.model(x)
+        wrap_a.active_num_loops = 2
+
+    dummy_args = parse_args(["--mode", "train_eval_m1", "--adapter-scope", "loop_only", "--loop-start", "2", "--loop-end", "6", "--lora-r", "4", "--loop-rank", "0", "--loop-formula", "interp"])
     with tempfile.TemporaryDirectory() as td:
-        ckpt_path = Path(td) / "loop_wrapper.pt"
-        torch.save(
-            {
-                "alpha": wrapper.alpha.detach().cpu(),
-                "beta": wrapper.beta.detach().cpu(),
-                "loop_down": wrapper.loop_down.state_dict() if wrapper.loop_down is not None else None,
-                "loop_up": wrapper.loop_up.state_dict() if wrapper.loop_up is not None else None,
-            },
-            ckpt_path,
-        )
-        w2 = CacheSafeGatedLoopTailWrapper(nn.ModuleList([_DummyDecoder(i) for i in range(8)]), 2, 6, 16, 2, 4, loop_formula="interp")
-        st = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+        ckpt_dir = Path(td) / "ckpt_clean"
+        save_m1_checkpoint(ckpt_dir, peft_a, wrap_a, dummy_args)
+
+        # Assert saved safetensors contains ZERO `.tail_layer.` keys!
+        saved_sd = sf_load(str(ckpt_dir / "adapter_model.safetensors"))
+        assert not any(".tail_layer." in k for k in saved_sd), f"Leaked .tail_layer. key: {list(saved_sd.keys())}"
+
+        # Reload onto fresh identical base model and verify bit-exact logits for BOTH T=2 and T=1!
+        reloaded_m, reloaded_w, _ = load_m1_checkpoint(ckpt_dir, _make_base(), eval_loops=2)
+        reloaded_m.eval()
         with torch.no_grad():
-            w2.alpha.copy_(st["alpha"])
-            w2.beta.copy_(st["beta"])
-        if w2.loop_down is not None and st["loop_down"] is not None:
-            w2.loop_down.load_state_dict(st["loop_down"])
-        if w2.loop_up is not None and st["loop_up"] is not None:
-            w2.loop_up.load_state_dict(st["loop_up"])
-        assert torch.allclose(w2.alpha, wrapper.alpha) and torch.allclose(w2.beta, wrapper.beta)
+            out_t2_new = reloaded_m.base_model.model(x)
+            reloaded_w.active_num_loops = 1
+            out_t1_new = reloaded_m.base_model.model(x)
+        assert torch.allclose(out_t2_ref, out_t2_new, atol=1e-6), "Reloaded T=2 logits mismatch!"
+        assert torch.allclose(out_t1_ref, out_t1_new, atol=1e-6), "Reloaded T=1 logits mismatch!"
+
+        # Also test legacy `.tail_layer.` key rescue on load_m1_checkpoint!
+        legacy_dir = Path(td) / "ckpt_legacy"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        for fn in ("meta.json", "adapter_config.json", "loop_wrapper.pt"):
+            (legacy_dir / fn).write_bytes((ckpt_dir / fn).read_bytes())
+        legacy_sd = {k.replace(".layers.5.", ".layers.5.tail_layer."): v for k, v in saved_sd.items()}
+        assert any(".tail_layer." in k for k in legacy_sd)
+        sf_save(legacy_sd, str(legacy_dir / "adapter_model.safetensors"))
+
+        rescued_m, rescued_w, _ = load_m1_checkpoint(legacy_dir, _make_base(), eval_loops=2)
+        rescued_m.eval()
+        with torch.no_grad():
+            out_t2_rescued = rescued_m.base_model.model(x)
+        assert torch.allclose(out_t2_ref, out_t2_rescued, atol=1e-6), "Legacy .tail_layer. rescue logits mismatch!"
 
     print("OCC4B_M1_CACHE_SAFE_LOOP_UNIT_TEST_PASSED")
 
@@ -461,14 +620,15 @@ def train_adapter(
     model: Any,
     tokenizer: Any,
     train_examples: list[dict[str, torch.Tensor]],
-    wrapper: CacheSafeGatedLoopTailWrapper | None,
+    wrapper: CacheSafeGatedLoopTailWrapper | list[CacheSafeGatedLoopTailWrapper] | None,
     max_steps: int,
     grad_accum: int,
     lr: float,
     gate_lr: float,
     seed: int,
 ) -> dict[str, Any]:
-    """Train LoRA (and optional GatedLoopTailWrapper) with response-only CE loss and cosine schedule."""
+    """Train LoRA (and optional GatedLoopTailWrapper list) with response-only CE loss and cosine schedule."""
+    wrappers = _as_wrapper_list(wrapper)
     device = next(model.parameters()).device
     rng = random.Random(seed)
     indices = list(range(len(train_examples)))
@@ -551,8 +711,8 @@ def train_adapter(
             loss = out.loss / float(grad_accum)
             loss.backward()
             step_loss += float(loss.item())
-            if wrapper is not None:
-                wrapper.clear_transient_state()
+            for w in wrappers:
+                w.clear_transient_state()
             del out, loss, input_ids, labels
 
         torch.nn.utils.clip_grad_norm_(main_params + gate_params, 1.0)
@@ -564,7 +724,7 @@ def train_adapter(
             torch.cuda.empty_cache()
 
         if step == 1 or step % 10 == 0 or step == max_steps:
-            tel = wrapper.gate_telemetry() if wrapper is not None else {}
+            tel = _collect_gate_telemetry(wrappers)
             if tel:
                 gate_history.append({"step": step, **tel})
             elapsed = time.perf_counter() - t_start
@@ -613,7 +773,7 @@ def train_adapter(
         "train_runtime_sec": train_runtime_sec,
         "avg_loss_first10": round(sum(loss_history[:10]) / max(1, len(loss_history[:10])), 4),
         "avg_loss_last10": round(sum(loss_history[-10:]) / max(1, len(loss_history[-10:])), 4),
-        "final_gates": wrapper.gate_telemetry() if wrapper is not None else {},
+        "final_gates": _collect_gate_telemetry(wrappers),
         "gate_trajectory": gate_history,
         "sampled_data_audit": sampled_audit,
     }
@@ -677,7 +837,8 @@ def evaluate_occ4b_on_sealed_tasks(
         )
 
         ctx_ids = tokenizer.encode(ctx_prompt, add_special_tokens=False)
-        if len(ctx_ids) > args.max_ctx_tokens:
+        original_length = len(ctx_ids)
+        if original_length > args.max_ctx_tokens:
             half = args.max_ctx_tokens // 2
             ctx_ids = ctx_ids[:half] + ctx_ids[-(args.max_ctx_tokens - half) :]
         qry_ids = tokenizer.encode(qry_prompt, add_special_tokens=False)
@@ -690,7 +851,7 @@ def evaluate_occ4b_on_sealed_tasks(
         qry_t = torch.tensor([qry_ids], device=device, dtype=torch.long)
 
         base_cache = occ.chunked_prefill_hybrid(model, ctx_t, chunk_size=args.prefill_chunk_size)
-        full_kv_8 = occ.extract_hybrid_full_kv(base_cache, full_indices)
+        full_kv = occ.extract_hybrid_full_kv(base_cache, full_indices)
 
         rec_methods: dict[str, Any] = {}
 
@@ -702,32 +863,35 @@ def evaluate_occ4b_on_sealed_tasks(
                 "pred": pred_f,
                 "score": round(100.0 * pub.score_task(metric_type, pred_f, answers), 2),
                 "gen_tokens": ntok_f,
+                "kv_slots_active": n_ctx * len(full_kv),
                 "comp_x": 1.0,
                 "e2e_ms": round(lat_f, 1),
             }
 
         if eval_pool8:
-            pool_t1_8, slot_ranges = core.build_pool_tier1_kv(full_kv_8, layout, stride=args.pool_stride)
+            pool_t1, slot_ranges = core.build_pool_tier1_kv(full_kv, layout, stride=args.pool_stride)
             sc_van, _, route_ms = occ.run_hybrid_loop1_route(
-                facade, base_cache, full_indices, pool_t1_8, slot_ranges, qry_t, n_ctx, top_heads=args.top_heads
+                facade, base_cache, full_indices, pool_t1, slot_ranges, qry_t, n_ctx, top_heads=args.top_heads, route_reduce=args.route_reduce
             )
             topk_van = core.select_topk_blocks(sc_van, top_k, halo_expand=False)
             if torch.cuda.is_available():
                 torch.cuda.synchronize()
             ts0 = time.perf_counter()
-            spliced_8 = core.build_pool_loop2_kv(full_kv_8, pool_t1_8, layout, slot_ranges, set(topk_van))
+            spliced = core.build_pool_loop2_kv(full_kv, pool_t1, layout, slot_ranges, set(topk_van))
             if torch.cuda.is_available():
                 torch.cuda.synchronize()
             splice_ms = (time.perf_counter() - ts0) * 1000.0
-            comp_x = core.compute_active_kv_compression_pool(n_ctx, spliced_8[0][0].shape[-2])
+            comp_x = core.compute_active_kv_compression_pool(n_ctx, spliced[0][0].shape[-2])
             pred_p, ntok_p, dec_ms = occ.timed_hybrid_decode(
-                model, tokenizer, base_cache, full_indices, spliced_8, qry_t, n_ctx, max_new
+                model, tokenizer, base_cache, full_indices, spliced, qry_t, n_ctx, max_new
             )
-            del pool_t1_8, spliced_8
+            active_slots = sum(k.shape[-2] for k, _ in spliced)
+            del pool_t1, spliced
             rec_methods["pool8_loop2_van"] = {
                 "pred": pred_p,
                 "score": round(100.0 * pub.score_task(metric_type, pred_p, answers), 2),
                 "gen_tokens": ntok_p,
+                "kv_slots_active": active_slots,
                 "comp_x": round(comp_x, 3),
                 "route_ms": round(route_ms, 1),
                 "splice_ms": round(splice_ms, 1),
@@ -739,6 +903,11 @@ def evaluate_occ4b_on_sealed_tasks(
             "task_id": task["task_id"],
             "suite": suite,
             "n_ctx": n_ctx,
+            "task_sha256": task_fingerprint(task),
+            "original_ctx_tokens": original_length,
+            "truncated": original_length > n_ctx,
+            "kv_streams": len(full_kv),
+            "kv_slots_full": n_ctx * len(full_kv),
             "methods": rec_methods,
         })
 
@@ -748,7 +917,7 @@ def evaluate_occ4b_on_sealed_tasks(
                 msg += f"{m}={rec_methods[m]['score']:5.1f} ({rec_methods[m]['e2e_ms']:5.0f}ms) | "
             print(msg, flush=True)
 
-        del base_cache, full_kv_8
+        del base_cache, full_kv
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -762,6 +931,7 @@ def evaluate_occ4b_on_sealed_tasks(
             out["methods"][m] = {
                 "score": round(sum(r["methods"][m]["score"] for r in sub) / n, 2),
                 "active_kv_x": round(sum(r["methods"][m]["comp_x"] for r in sub) / n, 2),
+                "avg_active_kv_slots": round(sum(r["methods"][m]["kv_slots_active"] for r in sub) / n, 2),
                 "avg_e2e_ms": round(sum(r["methods"][m]["e2e_ms"] for r in sub) / n, 1),
             }
         return out
@@ -771,6 +941,11 @@ def evaluate_occ4b_on_sealed_tasks(
         "eval_runtime_sec": round(time.perf_counter() - t_eval_start, 1),
         "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if torch.cuda.is_available() else 0.0,
         "overall": _agg(records),
+        "by_truncation": {
+            label: _agg([r for r in records if r["truncated"] == flag])
+            for flag, label in [(True, "truncated"), (False, "intact")]
+            if any(r["truncated"] == flag for r in records)
+        },
         "by_suite": {st: _agg([r for r in records if r["suite"] == st]) for st in suites},
         "tasks": records,
     }
@@ -791,12 +966,13 @@ def attach_peft_lora(
     loop_start: int = 16,
     loop_end: int = 20,
     precision: str = "4bit",
+    loop_blocks: list[tuple[int, int]] | None = None,
 ) -> Any:
     from peft import LoraConfig, get_peft_model
 
     model = rt.prepare_lora_base(model, precision=precision, use_gradient_checkpointing=False)
     if adapter_scope == "gates_only":
-        # Keep 100% of all 32 base layers frozen; only CacheSafeGatedLoopTailWrapper trains (+81,922 params)
+        # Keep 100% of all 32 base layers frozen; only CacheSafeGatedLoopTailWrapper trains
         for p in model.parameters():
             p.requires_grad = False
         return model
@@ -810,92 +986,300 @@ def attach_peft_lora(
         "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
     }
     if adapter_scope == "loop_only":
-        cfg_kwargs["layers_to_transform"] = list(range(loop_start, loop_end))
+        blocks = loop_blocks if loop_blocks is not None else [(loop_start, loop_end)]
+        cfg_kwargs["layers_to_transform"] = sorted({li for s, e in blocks for li in range(s, e)})
         cfg_kwargs["layers_pattern"] = "layers"
     cfg = LoraConfig(**cfg_kwargs)
     return get_peft_model(model, cfg)
 
 
+def verify_trainable_tensors(
+    model: Any,
+    *,
+    adapter_scope: str,
+    loop_start: int = 16,
+    loop_end: int = 20,
+    loop_rank: int = 0,
+    has_wrapper: bool = True,
+    loop_blocks: list[tuple[int, int]] | None = None,
+) -> dict[str, Any]:
+    """Pre-training invariant check: ensure trainable tensors match the intended scope, blocks & loop_rank exactly."""
+    import re
+
+    blocks = loop_blocks if loop_blocks is not None else [(loop_start, loop_end)]
+    expected_layers = {li for s, e in blocks for li in range(s, e)}
+    n_blocks = len(blocks)
+
+    pairs: dict[str, dict[str, torch.Tensor]] = {}
+    gate_names: list[str] = []
+    extra_loop_names: list[str] = []
+    other_names: list[str] = []
+    lora_params = gate_params = extra_loop_params = 0
+    layers_touched: set[int] = set()
+
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if name.endswith(".alpha") or name.endswith(".beta"):
+            gate_names.append(name)
+            gate_params += p.numel()
+        elif ".loop_down." in name or ".loop_up." in name:
+            extra_loop_names.append(name)
+            extra_loop_params += p.numel()
+        elif "lora_" in name:
+            match = re.fullmatch(r"(.+)\.lora_([AB])(?:\.default)?\.weight", name)
+            if not match:
+                raise ValueError(f"Unexpected LoRA tensor: {name}")
+            pairs.setdefault(match[1], {})[match[2]] = p
+            lora_params += p.numel()
+            m = re.search(r"\.layers\.(\d+)\.", name)
+            if m:
+                layers_touched.add(int(m.group(1)))
+        else:
+            other_names.append(name)
+
+    if other_names:
+        raise ValueError(f"Unexpected trainable tensors: {other_names[:5]}")
+    if has_wrapper:
+        alpha_n = sum(1 for n in gate_names if n.endswith(".alpha"))
+        beta_n = sum(1 for n in gate_names if n.endswith(".beta"))
+        if gate_params != 2 * n_blocks or alpha_n != n_blocks or beta_n != n_blocks:
+            raise ValueError(f"Expected {n_blocks} alpha/beta gate pairs, got {gate_names}")
+        if len(extra_loop_names) != (2 * n_blocks if loop_rank else 0):
+            raise ValueError(f"Unexpected low-rank branch for loop_rank={loop_rank}: {extra_loop_names}")
+    elif gate_params or extra_loop_params:
+        raise ValueError("Unexpected recurrent parameters in reference arm")
+
+    if adapter_scope == "gates_only" and lora_params:
+        raise ValueError("Unexpected LoRA in gates_only")
+    if adapter_scope == "loop_only" and layers_touched != expected_layers:
+        raise ValueError(f"loop_only scope mismatch: touched {sorted(layers_touched)}, expected {sorted(expected_layers)}")
+
+    for module, tensors in pairs.items():
+        if set(tensors) != {"A", "B"} or tensors["A"].shape[0] != tensors["B"].shape[1]:
+            raise ValueError(f"Incomplete or incompatible LoRA pair: {module}")
+    lora_pairs = len(pairs)
+    if adapter_scope != "gates_only":
+        config = model.peft_config["default"]
+        expected_modules = {
+            name for name, module in model.named_modules()
+            if hasattr(module, "lora_A") and "default" in module.lora_A
+        }
+        if not pairs or set(pairs) != expected_modules:
+            raise ValueError(f"Missing or unexpected LoRA projections: {set(pairs) ^ expected_modules}")
+        if any(pair["A"].shape[0] != config.r for pair in pairs.values()):
+            raise ValueError("LoRA rank differs from PEFT configuration")
+        if adapter_scope == "loop_only" and all((e - s) == 4 and (e - 1) % 4 == 3 for s, e in blocks):
+            if lora_pairs != 16 * n_blocks:
+                raise ValueError(f"Expected {16 * n_blocks} OCC-4B LoRA pairs, got {lora_pairs}")
+            if getattr(model.config, "hidden_size", None) == 2560 and lora_params != 165888 * config.r * n_blocks:
+                raise ValueError(f"Unexpected OCC-4B LoRA parameter count: {lora_params}")
+    audit = {
+        "adapter_scope": adapter_scope,
+        "loop_blocks": [list(b) for b in blocks],
+        "layers_touched": sorted(layers_touched),
+        "lora_pairs": lora_pairs,
+        "lora_params": lora_params,
+        "gate_params": gate_params,
+        "extra_loop_params": extra_loop_params,
+        "total_trainable_params": lora_params + gate_params + extra_loop_params,
+    }
+    print(
+        f"[audit] scope={adapter_scope} | blocks={blocks} | layers={audit['layers_touched']} | lora_pairs={lora_pairs} "
+        f"| lora_params={lora_params:,} | gates={gate_params} | extra_loop={extra_loop_params:,} "
+        f"| total={audit['total_trainable_params']:,}",
+        flush=True,
+    )
+    return audit
+
+
 def save_m1_checkpoint(
     save_dir: Path,
     model: Any,
-    wrapper: CacheSafeGatedLoopTailWrapper | None,
+    wrapper: CacheSafeGatedLoopTailWrapper | list[CacheSafeGatedLoopTailWrapper] | None,
     args: argparse.Namespace,
 ) -> None:
     save_dir.mkdir(parents=True, exist_ok=True)
+    wrappers = _as_wrapper_list(wrapper)
+    blocks = [list(w.block_key) for w in wrappers] if wrappers else [
+        list(b) for b in parse_loop_blocks(getattr(args, "loop_blocks", None), args.loop_start, args.loop_end)
+    ]
     meta = {
         "model_id": args.model_id,
         "mode": args.mode,
         "adapter_scope": args.adapter_scope,
         "lora_r": args.lora_r,
-        "loop_start": args.loop_start,
-        "loop_end": args.loop_end,
+        "loop_start": blocks[-1][0],
+        "loop_end": blocks[-1][1],
+        "loop_blocks": blocks,
         "loop_rank": args.loop_rank,
         "loop_formula": args.loop_formula,
         "has_peft": hasattr(model, "peft_config"),
-        "has_wrapper": wrapper is not None,
+        "has_wrapper": bool(wrappers),
     }
     (save_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     if hasattr(model, "peft_config"):
-        model.save_pretrained(str(save_dir))
-    if wrapper is not None:
-        torch.save(
-            {
-                "alpha": wrapper.alpha.detach().cpu(),
-                "beta": wrapper.beta.detach().cpu(),
-                "loop_down": wrapper.loop_down.state_dict() if wrapper.loop_down is not None else None,
-                "loop_up": wrapper.loop_up.state_dict() if wrapper.loop_up is not None else None,
-            },
-            save_dir / "loop_wrapper.pt",
-        )
-    print(f"[exp07] Saved checkpoint -> {save_dir} (scope={args.adapter_scope})", flush=True)
+        # CRITICAL: Temporarily unwrap EVERY wrapped tail layer back to wrapper.tail_layer before
+        # model.save_pretrained() so tail LoRA keys (e.g. L7, L19) are saved cleanly without `.tail_layer.`!
+        layers = find_decoder_layers(model) if wrappers else None
+        swapped: list[tuple[int, CacheSafeGatedLoopTailWrapper]] = []
+        if layers is not None:
+            for w in wrappers:
+                tail_idx = w.block_key[1] - 1
+                if 0 <= tail_idx < len(layers) and layers[tail_idx] is w:
+                    layers[tail_idx] = w.tail_layer
+                    swapped.append((tail_idx, w))
+        try:
+            model.save_pretrained(str(save_dir))
+        finally:
+            if layers is not None:
+                for tail_idx, w in swapped:
+                    layers[tail_idx] = w
+        # Verify saved safetensors contains zero `.tail_layer.` keys
+        st_file = save_dir / "adapter_model.safetensors"
+        if st_file.is_file():
+            from safetensors import safe_open
+            with safe_open(str(st_file), framework="pt", device="cpu") as sf:
+                bad_keys = [k for k in sf.keys() if ".tail_layer." in k]
+                assert not bad_keys, f"Saved PEFT checkpoint leaked .tail_layer. keys: {bad_keys[:4]}"
+    if wrappers:
+        if len(wrappers) == 1:
+            w = wrappers[0]
+            payload: dict[str, Any] = {
+                "alpha": w.alpha.detach().cpu(),
+                "beta": w.beta.detach().cpu(),
+                "loop_down": w.loop_down.state_dict() if w.loop_down is not None else None,
+                "loop_up": w.loop_up.state_dict() if w.loop_up is not None else None,
+            }
+        else:
+            payload = {
+                "wrappers": [
+                    {
+                        "block": list(w.block_key),
+                        "alpha": w.alpha.detach().cpu(),
+                        "beta": w.beta.detach().cpu(),
+                        "loop_down": w.loop_down.state_dict() if w.loop_down is not None else None,
+                        "loop_up": w.loop_up.state_dict() if w.loop_up is not None else None,
+                    }
+                    for w in wrappers
+                ]
+            }
+        torch.save(payload, save_dir / "loop_wrapper.pt")
+    print(f"[exp07] Saved checkpoint -> {save_dir} (scope={args.adapter_scope}, blocks={blocks}, clean_tail_keys=True)", flush=True)
 
 
 def load_m1_checkpoint(
     load_dir: Path,
     base_model: Any,
     eval_loops: int = 2,
-) -> tuple[Any, CacheSafeGatedLoopTailWrapper | None, dict[str, Any]]:
+    eval_block_loops: list[int] | None = None,
+) -> tuple[Any, CacheSafeGatedLoopTailWrapper | list[CacheSafeGatedLoopTailWrapper] | None, dict[str, Any]]:
+    import shutil
+    import tempfile
+
     meta = json.loads((load_dir / "meta.json").read_text(encoding="utf-8"))
     model = base_model
     if meta.get("has_peft", False):
         from peft import PeftModel
-        model = PeftModel.from_pretrained(model, str(load_dir))
-    wrapper: CacheSafeGatedLoopTailWrapper | None = None
+        from safetensors.torch import load_file as sf_load, save_file as sf_save
+
+        st_file = load_dir / "adapter_model.safetensors"
+        expected_tensors = 0
+        normalized_count = 0
+        tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
+        effective_dir = load_dir
+
+        if st_file.is_file():
+            sd = sf_load(str(st_file))
+            expected_tensors = len(sd)
+            if any(".tail_layer." in k for k in sd):
+                # Backward-compatible auto-rescue for legacy checkpoints saved before unwrap fix
+                tmp_dir_obj = tempfile.TemporaryDirectory(prefix="kc2_norm_ckpt_")
+                effective_dir = Path(tmp_dir_obj.name) / "ckpt"
+                shutil.copytree(load_dir, effective_dir)
+                fixed_sd = {}
+                for k, v in sd.items():
+                    nk = k.replace(".tail_layer.", ".")
+                    if nk != k:
+                        normalized_count += 1
+                    fixed_sd[nk] = v
+                sf_save(fixed_sd, str(effective_dir / "adapter_model.safetensors"))
+        try:
+            model = PeftModel.from_pretrained(model, str(effective_dir))
+        finally:
+            if tmp_dir_obj is not None:
+                tmp_dir_obj.cleanup()
+
+        # Verify zero LoRA tensors were silently dropped during reload
+        loaded_lora_tensors = sum(1 for n, _ in model.named_parameters() if "lora_" in n)
+        if expected_tensors > 0:
+            from peft import get_peft_model_state_dict
+            loaded = get_peft_model_state_dict(model)
+            expected = fixed_sd if normalized_count else sd
+            if loaded.keys() != expected.keys() or len(expected) != expected_tensors:
+                raise ValueError("PEFT adapter keys differ after reload")
+            for name, tensor in expected.items():
+                actual = loaded[name].detach().cpu()
+                if not torch.equal(actual, tensor.to(actual.dtype)):
+                    raise ValueError(f"PEFT weight mismatch: {name}")
+        print(
+            f"[exp07] Verified PEFT reload: {loaded_lora_tensors}/{expected_tensors} LoRA tensors matched "
+            f"(normalized_legacy_tail_layer_keys={normalized_count})",
+            flush=True,
+        )
+
+    wrappers: list[CacheSafeGatedLoopTailWrapper] = []
     if meta.get("has_wrapper", False):
-        wrapper = attach_gated_loop_wrapper(
+        raw_blocks = meta.get("loop_blocks") or [[int(meta["loop_start"]), int(meta["loop_end"])]]
+        blocks = [(int(b[0]), int(b[1])) for b in raw_blocks]
+        depths = list(eval_block_loops) if eval_block_loops is not None else [eval_loops] * len(blocks)
+        if len(depths) != len(blocks):
+            raise ValueError(f"Expected {len(blocks)} block loop depths, got {len(depths)}")
+        state = torch.load(load_dir / "loop_wrapper.pt", map_location="cpu", weights_only=True)
+        state_list = state["wrappers"] if "wrappers" in state else [state]
+        if len(state_list) != len(blocks):
+            raise ValueError(f"Checkpoint wrapper count {len(state_list)} != meta blocks {len(blocks)}")
+        wrappers = attach_gated_loop_wrappers(
             model,
-            start_idx=int(meta["loop_start"]),
-            end_idx=int(meta["loop_end"]),
-            num_loops=eval_loops,
+            blocks=blocks,
+            num_loops=depths,
             loop_rank=int(meta["loop_rank"]),
             loop_formula=str(meta.get("loop_formula", "interp")),
         )
-        state = torch.load(load_dir / "loop_wrapper.pt", map_location="cpu", weights_only=True)
-        device = wrapper.alpha.device
-        with torch.no_grad():
-            wrapper.alpha.copy_(state["alpha"].to(device))
-            wrapper.beta.copy_(state["beta"].to(device))
-        if wrapper.loop_down is not None and state.get("loop_down") is not None:
-            wrapper.loop_down.load_state_dict({k: v.to(device) for k, v in state["loop_down"].items()})
-        if wrapper.loop_up is not None and state.get("loop_up") is not None:
-            wrapper.loop_up.load_state_dict({k: v.to(device) for k, v in state["loop_up"].items()})
-        wrapper.active_num_loops = eval_loops
-    return model, wrapper, meta
+        for w, st_w, d in zip(wrappers, state_list, depths):
+            device = w.alpha.device
+            with torch.no_grad():
+                w.alpha.copy_(st_w["alpha"].to(device))
+                w.beta.copy_(st_w["beta"].to(device))
+            if w.loop_down is not None and st_w.get("loop_down") is not None:
+                w.loop_down.load_state_dict({k: v.to(device) for k, v in st_w["loop_down"].items()})
+            if w.loop_up is not None and st_w.get("loop_up") is not None:
+                w.loop_up.load_state_dict({k: v.to(device) for k, v in st_w["loop_up"].items()})
+            w.active_num_loops = d
+    ret_wrapper: CacheSafeGatedLoopTailWrapper | list[CacheSafeGatedLoopTailWrapper] | None
+    if not wrappers:
+        ret_wrapper = None
+    elif len(wrappers) == 1:
+        ret_wrapper = wrappers[0]
+    else:
+        ret_wrapper = wrappers
+    return model, ret_wrapper, meta
 
 
 def resolve_eval_file(args: argparse.Namespace) -> Path:
-    if args.eval_preset == "custom":
+    if args.eval_file:
         return Path(args.eval_file)
+    if args.eval_preset == "custom":
+        raise ValueError("custom preset requires --eval-file")
     fname = (
         "public_longctx_final_test_200.jsonl.gz"
         if args.eval_preset == "200"
         else f"public_longctx_eval_{args.eval_preset}.jsonl.gz"
     )
-    for cand in [Path(args.eval_file), Path("/content") / fname, Path("artifacts/datasets") / fname]:
+    for cand in [Path("/content") / fname, Path("artifacts/datasets") / fname]:
         if cand.exists():
             return cand
-    return Path(args.eval_file)
+    raise FileNotFoundError(fname)
 
 
 def resolve_eval_kv_flags(args: argparse.Namespace) -> tuple[bool, bool]:
@@ -912,13 +1296,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Experiment 07 (M1): OCC-4B + Gated Loop-LoRA + Pool-8x Two-Tier KV")
     p.add_argument("--unit-test", action="store_true")
     p.add_argument("--mode", choices=["eval_base", "train_eval_ref", "train_eval_m1", "eval_saved"], default="eval_base")
-    p.add_argument("--adapter-scope", choices=["all_layers", "loop_only", "gates_only"], default="all_layers",
+    p.add_argument("--adapter-scope", choices=["all_layers", "loop_only", "gates_only"], default=None,
                    help="all_layers: full 32-layer LoRA (~21.2M); loop_only: LoRA only on layers[start:end] (~2.6M); gates_only: freeze all 32 layers & train only loop wrapper (+81.9K)")
     p.add_argument("--eval-preset", choices=["48", "120", "200", "custom"], default="120",
                    help="Select sealed public E2E benchmark pack: 48 (Dev), 120 (Historical), or 200 (Independent Final)")
     p.add_argument("--eval-kv", choices=["both", "full_only", "pool8_only"], default="both",
                    help="full_only=Pillar A Only (Full FP16 KV); pool8_only=Joint Pool-8x; both=2x2 E2E comparison")
-    p.add_argument("--eval-loops", type=int, default=2, help="Number of model depth loops during eval_saved (1, 2, or 3)")
+    p.add_argument("--loop-cache", choices=["per_pass", "shared"], default="per_pass")
+    p.add_argument("--route-reduce", choices=["mean", "first", "last", "sum"], default="mean")
+    p.add_argument("--eval-loops", type=int, choices=[1, 2, 3], default=2, help="Number of model depth loops during eval_saved (1, 2, or 3)")
+    p.add_argument("--eval-block-loops", default=None, help="Optional per-block loop depths for eval_saved, e.g. '2,1' or '1,2' or '2,2'")
     p.add_argument("--model-id", default="occ-ai/OCC-4B")
     p.add_argument(
         "--precision",
@@ -928,7 +1315,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--attn-impl", choices=["sdpa", "eager"], default="sdpa")
     p.add_argument("--train-file", default="/content/m1_train_1000.jsonl.gz")
-    p.add_argument("--eval-file", default="/content/public_longctx_eval_120.jsonl.gz")
+    p.add_argument("--eval-file", default=None)
     p.add_argument("--max-seq-length", type=int, default=1536)
     p.add_argument("--max-steps", type=int, default=40)
     p.add_argument("--grad-accum", type=int, default=4)
@@ -937,7 +1324,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--lora-r", type=int, default=16)
     p.add_argument("--loop-start", type=int, default=16)
     p.add_argument("--loop-end", type=int, default=20)
-    p.add_argument("--loop-rank", type=int, default=16)
+    p.add_argument("--loop-blocks", default=None, help="Optional comma-separated disjoint loop spans, e.g. '4:8,16:20' (overrides --loop-start/--loop-end)")
+    p.add_argument("--loop-rank", type=int, default=None)
     p.add_argument("--loop-formula", choices=["interp", "additive"], default="interp",
                    help="interp: exact Exp 01-02 h + alpha*(tmp - h); additive: legacy h + alpha*tmp ablation")
     p.add_argument("--eval-also-t1", action="store_true",
@@ -955,7 +1343,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--save-adapter-dir", default="", help="Optional directory to save trained adapter + loop_wrapper.pt")
     p.add_argument("--load-adapter-dir", default="", help="Directory to load saved adapter + loop_wrapper.pt for --mode eval_saved")
     p.add_argument("--output-json", required=False, default="/content/outputs/exp07_out.json")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.adapter_scope is None:
+        args.adapter_scope = "loop_only" if args.mode == "train_eval_m1" else "all_layers"
+    if args.loop_rank is None:
+        args.loop_rank = 0 if args.adapter_scope == "loop_only" else 16
+    if args.lora_r < 1 or args.loop_rank < 0 or args.max_ctx_tokens < 1:
+        p.error("Invalid rank or context length")
+    return args
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -970,6 +1365,13 @@ def main(argv: list[str] | None = None) -> None:
     eval_path = resolve_eval_file(args)
     eval_full, eval_pool8 = resolve_eval_kv_flags(args)
     tasks = pub.load_tasks(eval_path)
+    pack = manifest(tasks)
+    if args.eval_preset != "custom" and len(pack) != int(args.eval_preset):
+        raise ValueError(f"Preset {args.eval_preset} contains {len(pack)} tasks in {eval_path}")
+    if args.eval_preset == "200":
+        over_limit = sum(len(task["context"]) > 30000 for task in tasks)
+        if over_limit:
+            print(f"[audit] {over_limit} contexts exceed 30,000 characters. Check by_truncation.", flush=True)
     print(
         f"[exp07:{args.mode}] preset={args.eval_preset} ({len(tasks)} tasks from {eval_path}) | "
         f"scope={args.adapter_scope} | eval_full={eval_full} eval_pool8={eval_pool8}",
@@ -988,6 +1390,7 @@ def main(argv: list[str] | None = None) -> None:
         "mode": args.mode,
         "eval_preset": args.eval_preset,
         "eval_file_resolved": str(eval_path),
+        "dataset_sha256": digest(pack),
         "eval_kv": {"full_fp16": eval_full, "pool8_loop2_van": eval_pool8},
         "runtime": runtime_meta,
         "config": vars(args),
@@ -999,43 +1402,57 @@ def main(argv: list[str] | None = None) -> None:
             model, tokenizer, tasks, eval_full=eval_full, eval_pool8=eval_pool8, args=args, tag=f"base_{args.eval_preset}"
         )
     elif args.mode == "train_eval_ref":
+        blocks = parse_loop_blocks(args.loop_blocks, args.loop_start, args.loop_end)
         ref_scope = "loop_only" if args.adapter_scope == "loop_only" else "all_layers"
         model = attach_peft_lora(
             model, r=args.lora_r, alpha=args.lora_r,
             adapter_scope=ref_scope, loop_start=args.loop_start, loop_end=args.loop_end,
-            precision=eff_precision,
+            precision=eff_precision, loop_blocks=blocks,
+        )
+        trainable_audit = verify_trainable_tensors(
+            model, adapter_scope=ref_scope, loop_start=args.loop_start,
+            loop_end=args.loop_end, loop_rank=0, has_wrapper=False, loop_blocks=blocks,
         )
         train_ex = load_train_examples(Path(args.train_file), tokenizer, args.max_seq_length)
-        print(f"[exp07:ref] Tokenized {len(train_ex)} training examples (max_seq={args.max_seq_length}, scope={ref_scope})", flush=True)
+        print(f"[exp07:ref] Tokenized {len(train_ex)} training examples (max_seq={args.max_seq_length}, scope={ref_scope}, blocks={blocks})", flush=True)
         result["train"] = train_adapter(
             model, tokenizer, train_ex, wrapper=None,
             max_steps=args.max_steps, grad_accum=args.grad_accum,
             lr=args.lr, gate_lr=args.gate_lr, seed=args.seed,
         )
+        result["train"]["trainable_audit"] = trainable_audit
         if args.save_adapter_dir:
             save_m1_checkpoint(Path(args.save_adapter_dir), model, None, args)
         result["eval"] = evaluate_occ4b_on_sealed_tasks(
             model, tokenizer, tasks, eval_full=eval_full, eval_pool8=eval_pool8, args=args, tag=f"ref_t1_{args.eval_preset}"
         )
     elif args.mode == "train_eval_m1":
+        blocks = parse_loop_blocks(args.loop_blocks, args.loop_start, args.loop_end)
         model = attach_peft_lora(
             model, r=args.lora_r, alpha=args.lora_r,
             adapter_scope=args.adapter_scope, loop_start=args.loop_start, loop_end=args.loop_end,
-            precision=eff_precision,
+            precision=eff_precision, loop_blocks=blocks,
         )
-        wrapper = attach_gated_loop_wrapper(
-            model, start_idx=args.loop_start, end_idx=args.loop_end,
+        wrappers = attach_gated_loop_wrappers(
+            model, blocks=blocks,
             num_loops=2, loop_rank=args.loop_rank, loop_formula=args.loop_formula,
         )
+        for w in wrappers:
+            w.cache_mode = args.loop_cache
+        trainable_audit = verify_trainable_tensors(
+            model, adapter_scope=args.adapter_scope, loop_start=args.loop_start,
+            loop_end=args.loop_end, loop_rank=args.loop_rank, has_wrapper=True, loop_blocks=blocks,
+        )
         train_ex = load_train_examples(Path(args.train_file), tokenizer, args.max_seq_length)
-        print(f"[exp07:m1] Tokenized {len(train_ex)} training examples (max_seq={args.max_seq_length}, scope={args.adapter_scope}, formula={args.loop_formula})", flush=True)
+        print(f"[exp07:m1] Tokenized {len(train_ex)} training examples (max_seq={args.max_seq_length}, scope={args.adapter_scope}, blocks={blocks}, lora_r={args.lora_r}, loop_rank={args.loop_rank}, formula={args.loop_formula})", flush=True)
         result["train"] = train_adapter(
-            model, tokenizer, train_ex, wrapper=wrapper,
+            model, tokenizer, train_ex, wrapper=wrappers,
             max_steps=args.max_steps, grad_accum=args.grad_accum,
             lr=args.lr, gate_lr=args.gate_lr, seed=args.seed,
         )
+        result["train"]["trainable_audit"] = trainable_audit
         if args.save_adapter_dir:
-            save_m1_checkpoint(Path(args.save_adapter_dir), model, wrapper, args)
+            save_m1_checkpoint(Path(args.save_adapter_dir), model, wrappers, args)
         # Flush training telemetry immediately before eval
         out_path_pre = Path(args.output_json)
         out_path_pre.parent.mkdir(parents=True, exist_ok=True)
@@ -1050,22 +1467,34 @@ def main(argv: list[str] | None = None) -> None:
         if args.eval_also_t1:
             # Flush T=2 eval before running T=1 ablation on the exact same checkpoint
             out_path_pre.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-            wrapper.active_num_loops = 1
+            for w in wrappers:
+                w.active_num_loops = 1
             result["eval_t1"] = evaluate_occ4b_on_sealed_tasks(
                 model, tokenizer, tasks, eval_full=eval_full, eval_pool8=eval_pool8, args=args,
                 tag=f"m1_{args.adapter_scope}_T1_{args.eval_preset}",
             )
-            wrapper.active_num_loops = 2
+            for w in wrappers:
+                w.active_num_loops = 2
     elif args.mode == "eval_saved":
         if not args.load_adapter_dir:
             raise ValueError("--load-adapter-dir is required for --mode eval_saved")
-        model, wrapper, meta = load_m1_checkpoint(Path(args.load_adapter_dir), model, eval_loops=args.eval_loops)
+        meta_pre = json.loads((Path(args.load_adapter_dir) / "meta.json").read_text(encoding="utf-8"))
+        n_blocks_saved = len(meta_pre.get("loop_blocks") or [[meta_pre.get("loop_start", 16), meta_pre.get("loop_end", 20)]])
+        block_depths = parse_block_loops(args.eval_block_loops, n_blocks_saved, default_loops=args.eval_loops) if meta_pre.get("has_wrapper", False) else None
+        model, loaded_w, meta = load_m1_checkpoint(
+            Path(args.load_adapter_dir), model, eval_loops=args.eval_loops, eval_block_loops=block_depths
+        )
         model.eval()
+        loaded_wrappers = _as_wrapper_list(loaded_w)
+        for w in loaded_wrappers:
+            w.cache_mode = args.loop_cache
         result["loaded_meta"] = meta
-        result["loaded_gates"] = wrapper.gate_telemetry() if wrapper is not None else {}
+        result["loaded_block_loops"] = block_depths
+        result["loaded_gates"] = _collect_gate_telemetry(loaded_wrappers)
+        depth_tag = "-".join(str(d) for d in block_depths) if block_depths and len(block_depths) > 1 else str(args.eval_loops)
         result["eval"] = evaluate_occ4b_on_sealed_tasks(
             model, tokenizer, tasks, eval_full=eval_full, eval_pool8=eval_pool8, args=args,
-            tag=f"saved_T{args.eval_loops}_{args.eval_preset}",
+            tag=f"saved_T{depth_tag}_{args.eval_preset}",
         )
 
     out_path = Path(args.output_json)
